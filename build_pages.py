@@ -85,8 +85,8 @@ __NAV__
 <header class="page">
   <h1>__TITLE__</h1>
   <div class="tf" role="group" aria-label="Chart resolution">
-    <button type="button" data-tf="1D" aria-pressed="true">1D <small>80 days</small></button>
-    <button type="button" data-tf="1W" aria-pressed="false">1W <small>2 years</small></button>
+    <button type="button" data-tf="1D" aria-pressed="true">1D</button>
+    <button type="button" data-tf="1W" aria-pressed="false">1W</button>
   </div>
   <span></span>
 </header>
@@ -95,9 +95,10 @@ __NAV__
 <script>
   const stocks = __DATA__;
   const HAS_CAPS = __HAS_CAPS__;
-  // TradingView's widget only accepts fixed ranges; 3M is the closest to 80 days.
+  // TradingView swaps in an intraday interval when a short range is set (3M gives 1h bars),
+  // so 1D sets no range and relies on the chart's default zoom of a few months.
   const TF = {
-    "1D": { interval: "D", range: "3M" },
+    "1D": { interval: "D" },
     "1W": { interval: "W", range: "24M" }
   };
   const fmtCap = s => {
@@ -123,14 +124,13 @@ __NAV__
   });
 
   function render(tf) {
-    const { interval, range } = TF[tf];
     holders.forEach(({ s, box }) => {
       box.innerHTML = '<div class="tradingview-widget-container__widget"></div>';
       const script = document.createElement("script");
       script.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
       script.async = true;
       script.innerHTML = JSON.stringify({
-        autosize: true, symbol: s.tv, interval, range, timezone: "America/Toronto",
+        ...TF[tf], autosize: true, symbol: s.tv, timezone: "America/Toronto",
         theme: "dark", backgroundColor: "#0d0d0d", gridColor: "rgba(255, 255, 255, 0.06)",
         style: "1", locale: "en", hide_top_toolbar: true, hide_legend: false, hide_side_toolbar: true,
         allow_symbol_change: false, save_image: false, withdateranges: false, details: false,
