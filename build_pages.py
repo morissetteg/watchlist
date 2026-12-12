@@ -31,7 +31,8 @@ CAD_PREFIXES = {"TSE", "CVE", "NEO", "CNSX"}  # GoogleFinance prefixes quoted in
 EXTRA_TABS = {"indices", "forex", "etf"}
 # Tabs with this column C header use Yahoo Finance data + Lightweight Charts.
 YAHOO_HEADER = "yahoo symbol"
-DAILY_DAYS = 80      # 1D view: last 80 calendar days of daily candles
+DAILY_LOAD_DAYS = 365   # 1D view: daily candles loaded (scroll or zoom out to see them)
+DAILY_VISIBLE_DAYS = 80 # 1D view: calendar days shown when the chart opens or is reset
 WEEKLY_YEARS = 2     # 1W view: last 2 years of weekly candles
 # Display names for tabs that shouldn't just be title-cased.
 DISPLAY_NAMES = {"etf": "ETF", "ai": "AI", "vtol": "VTOL"}
@@ -84,6 +85,20 @@ PAGE = r"""<!DOCTYPE html>
   .cap { font-size: 0.95rem; color: var(--muted); white-space: nowrap; }
   .chart { height: 420px; }
   .chart .tradingview-widget-container, .chart .tradingview-widget-container__widget { height: 100%; width: 100%; }
+  .chart { position: relative; }
+  .legend { position: absolute; top: 8px; left: 12px; z-index: 3; pointer-events: none;
+            font-size: 0.85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .legend b { font-weight: 400; color: var(--ink); margin-right: 10px; }
+  .navbar { position: absolute; bottom: 40px; z-index: 4; display: flex; gap: 6px;
+            transform: translateX(-50%); opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+  .navbar.on { opacity: 1; pointer-events: auto; }
+  .navbar button { width: 30px; height: 30px; padding: 0; border-radius: 50%; cursor: pointer;
+                   display: grid; place-items: center; color: var(--ink);
+                   background: rgba(30, 30, 30, 0.9); border: 1px solid #3a3a3a; }
+  .navbar button:hover { background: #2e2e2e; border-color: #5a5a5a; }
+  .navbar button + .gap { margin-left: 8px; }
+  .navbar svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8;
+                stroke-linecap: round; stroke-linejoin: round; }
   .nodata { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 0.95rem; }
   footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
 </style>
@@ -166,9 +181,10 @@ TV_SCRIPT = r"""<script>
 
 LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
-  // Each symbol carries d (daily, last 80 days) and w (weekly, last 2 years) bars:
+  // Each symbol carries d (daily, last year) and w (weekly, last 2 years) bars:
   // [date, open, high, low, close]
   const stocks = __DATA__;
+  const VISIBLE_DAYS = __VISIBLE_DAYS__;  // 1D opens on this many calendar days
   const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const bars = a => a.map(([time, open, high, low, close]) => ({ time, open, high, low, close }));
   const UP = "#089981", DOWN = "#f23645";
@@ -214,14 +230,92 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
       upColor: UP, downColor: DOWN, borderVisible: false, wickUpColor: UP, wickDownColor: DOWN,
       priceFormat: { type: "price", precision, minMove: Math.pow(10, -precision) }
     });
-    return { s, chart, series };
+    // OHLC legend: shows the hovered candle, or the latest one when not hovering.
+    const legend = document.createElement("div");
+    legend.className = "legend";
+    box.appendChild(legend);
+    const fmt = v => v.toFixed(precision);
+    const show = (bar, prevClose) => {
+      if (!bar) { legend.innerHTML = ""; return; }
+      const color = bar.close >= bar.open ? UP : DOWN;
+      let chg = "";
+      if (prevClose) {
+        const pct = (bar.close / prevClose - 1) * 100;
+        chg = ` <span style="color:${color}">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
+      }
+      legend.innerHTML = `O <b style="color:${color}">${fmt(bar.open)}</b>H <b style="color:${color}">${fmt(bar.high)}</b>` +
+                         `L <b style="color:${color}">${fmt(bar.low)}</b>C <b style="color:${color}">${fmt(bar.close)}</b>${chg}`;
+    };
+    const entry = { s, chart, series, data: [], tf: "1D", showLast: null };
+    // Default view: last VISIBLE_DAYS on 1D, everything on 1W.
+    entry.view = () => {
+      const ts = chart.timeScale(), d = entry.data;
+      chart.priceScale("right").applyOptions({ autoScale: true });
+      if (entry.tf !== "1D" || !d.length) { ts.fitContent(); return; }
+      const to = d[d.length - 1].time;
+      const start = new Date(to + "T00:00:00Z");
+      start.setUTCDate(start.getUTCDate() - VISIBLE_DAYS);
+      const from = start.toISOString().slice(0, 10);
+      const i = d.findIndex(x => x.time >= from);
+      ts.setVisibleLogicalRange({ from: Math.max(0, i) - 0.5, to: d.length - 0.5 });
+    };
+    entry.showLast = () => {
+      const d = entry.data;
+      show(d[d.length - 1], d.length > 1 ? d[d.length - 2].close : null);
+    };
+    chart.subscribeCrosshairMove(param => {
+      const bar = param.time !== undefined ? param.seriesData.get(series) : null;
+      if (!bar) { entry.showLast(); return; }
+      const i = entry.data.findIndex(x => x.time === bar.time);
+      show(bar, i > 0 ? entry.data[i - 1].close : null);
+    });
+    // Zoom / scroll / reset buttons, shown when hovering the lower centre of the chart.
+    const ICONS = {
+      out:   '<path d="M4 8h8"/>',
+      in:    '<path d="M4 8h8M8 4v8"/>',
+      left:  '<path d="M10 3.5 5.5 8 10 12.5"/>',
+      right: '<path d="M6 3.5 10.5 8 6 12.5"/>',
+      reset: '<path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5"/><path d="M3 2.5v3h3"/>'
+    };
+    const TITLES = { out: "Zoom out", in: "Zoom in", left: "Scroll left", right: "Scroll right", reset: "Reset chart" };
+    const nav = document.createElement("div");
+    nav.className = "navbar";
+    nav.innerHTML = ["out", "in", "left", "right", "reset"].map(k =>
+      `<button type="button" data-act="${k}" title="${TITLES[k]}" aria-label="${TITLES[k]}"` +
+      `${k === "left" || k === "reset" ? ' class="gap"' : ""}><svg viewBox="0 0 16 16">${ICONS[k]}</svg></button>`).join("");
+    box.appendChild(nav);
+    const ts = chart.timeScale();
+    nav.addEventListener("click", e => {
+      const act = e.target.closest("button")?.dataset.act;
+      const r = ts.getVisibleLogicalRange();
+      if (!act || !r) return;
+      const w = r.to - r.from;
+      if (act === "in")    ts.setVisibleLogicalRange({ from: r.to - w * 0.75, to: r.to });
+      if (act === "out")   ts.setVisibleLogicalRange({ from: r.to - w / 0.75, to: r.to });
+      if (act === "left")  ts.setVisibleLogicalRange({ from: r.from - w * 0.2, to: r.to - w * 0.2 });
+      if (act === "right") ts.setVisibleLogicalRange({ from: r.from + w * 0.2, to: r.to + w * 0.2 });
+      if (act === "reset") entry.view();
+    });
+    box.addEventListener("mousemove", e => {
+      const rect = box.getBoundingClientRect();
+      const paneW = rect.width - chart.priceScale("right").width();
+      const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      const near = y > rect.height * 0.55 && x > paneW * 0.2 && x < paneW * 0.8;
+      nav.style.left = paneW / 2 + "px";
+      nav.classList.toggle("on", near || nav.matches(":hover"));
+    });
+    box.addEventListener("mouseleave", () => nav.classList.remove("on"));
+    return entry;
   });
 
   function render(tf) {
     charts.forEach(c => {
       if (!c) return;
-      c.series.setData(bars((tf === "1D" ? c.s.d : c.s.w) || []));
-      c.chart.timeScale().fitContent();
+      c.tf = tf;
+      c.data = bars((tf === "1D" ? c.s.d : c.s.w) || []);
+      c.series.setData(c.data);
+      c.view();
+      c.showLast();
     });
   }
 
@@ -279,8 +373,8 @@ def fetch_yahoo(symbols):
     import pandas as pd
     import yfinance as yf
 
-    cutoff = (date.today() - timedelta(days=DAILY_DAYS)).isoformat()
-    for key, period, interval in (("d", "6mo", "1d"), ("w", f"{WEEKLY_YEARS}y", "1wk")):
+    cutoff = (date.today() - timedelta(days=DAILY_LOAD_DAYS)).isoformat()
+    for key, period, interval in (("d", "2y", "1d"), ("w", f"{WEEKLY_YEARS}y", "1wk")):
         try:
             df = yf.download(symbols, period=period, interval=interval, group_by="ticker",
                              auto_adjust=False, progress=False, threads=True)
@@ -372,6 +466,7 @@ def main():
             footer += (f" Market caps from Google Finance as of {asof}, in each listing’s currency;"
                        f" sorted using USD/CAD {args.usdcad:.2f}.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
+                    .replace("__VISIBLE_DAYS__", str(DAILY_VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
                     .replace("__NAV__", nav(fname))
                     .replace("__FOOTER__", footer)
