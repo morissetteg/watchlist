@@ -194,14 +194,24 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
     const card = document.createElement("section");
     card.className = "card";
     const d = s.d || [];
-    let last = "", precision = 2;
+    // Percent rows (yields): values shown as "4.153%", changes in basis points.
+    let precision = 2;
     if (d.length) {
       const close = d[d.length - 1][4];
-      precision = Math.max(2, Math.min(6, 4 - Math.floor(Math.log10(Math.abs(close) || 1))));
-      last = close.toFixed(precision);
+      precision = s.pct ? 3 : Math.max(2, Math.min(6, 4 - Math.floor(Math.log10(Math.abs(close) || 1))));
+    }
+    const fmt = v => v.toFixed(precision) + (s.pct ? "%" : "");
+    const change = (close, prev) => {
+      if (s.pct) { const bp = (close - prev) * 100; return { up: bp >= 0, text: `${bp >= 0 ? "+" : ""}${bp.toFixed(1)} bp` }; }
+      const pc = (close / prev - 1) * 100;
+      return { up: pc >= 0, text: `${pc >= 0 ? "+" : ""}${pc.toFixed(2)}%` };
+    };
+    let last = "";
+    if (d.length) {
+      last = fmt(d[d.length - 1][4]);
       if (d.length > 1) {
-        const chg = (close / d[d.length - 2][4] - 1) * 100;
-        last += ` <span style="color:${chg >= 0 ? UP : DOWN}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>`;
+        const c = change(d[d.length - 1][4], d[d.length - 2][4]);
+        last += ` <span style="color:${c.up ? UP : DOWN}">${c.text}</span>`;
       }
     }
     card.innerHTML = `
@@ -228,20 +238,21 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
     });
     const series = chart.addCandlestickSeries({
       upColor: UP, downColor: DOWN, borderVisible: false, wickUpColor: UP, wickDownColor: DOWN,
-      priceFormat: { type: "price", precision, minMove: Math.pow(10, -precision) }
+      priceFormat: s.pct
+        ? { type: "custom", minMove: Math.pow(10, -precision), formatter: fmt }
+        : { type: "price", precision, minMove: Math.pow(10, -precision) }
     });
     // OHLC legend: shows the hovered candle, or the latest one when not hovering.
     const legend = document.createElement("div");
     legend.className = "legend";
     box.appendChild(legend);
-    const fmt = v => v.toFixed(precision);
     const show = (bar, prevClose) => {
       if (!bar) { legend.innerHTML = ""; return; }
       const color = bar.close >= bar.open ? UP : DOWN;
       let chg = "";
       if (prevClose) {
-        const pct = (bar.close / prevClose - 1) * 100;
-        chg = ` <span style="color:${color}">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
+        const c = change(bar.close, prevClose);
+        chg = ` <span style="color:${c.up ? UP : DOWN}">${c.text}</span>`;
       }
       legend.innerHTML = `O <b style="color:${color}">${fmt(bar.open)}</b>H <b style="color:${color}">${fmt(bar.high)}</b>` +
                          `L <b style="color:${color}">${fmt(bar.low)}</b>C <b style="color:${color}">${fmt(bar.close)}</b>${chg}`;
@@ -423,7 +434,9 @@ def main():
                 continue
             tv = str(tv).strip()
             if yahoo:
-                rows.append({"t": t or tv, "name": name or "", "y": tv})
+                # Column D ("Percent"): TRUE shows values as percentages (e.g. yields).
+                pct = gf is True or str(gf or "").strip().lower() in {"true", "yes", "1", "x"}
+                rows.append({"t": t or tv, "name": name or "", "y": tv, "pct": pct})
                 continue
             row = {"t": t or tv.split(":")[-1], "name": name or "", "tv": tv}
             if has_caps:
