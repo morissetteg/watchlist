@@ -28,7 +28,7 @@ SHEET_XLSX = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vQWZEUeoRauMtLXrP
               "H84BnaUqmJcf0Si5JzIW6wdnRONeCyNyF9lWWgcuYCcTiz69T/pub?output=xlsx")
 CAD_PREFIXES = {"TSE", "CVE", "NEO", "CNSX"}  # GoogleFinance prefixes quoted in CAD
 # Tabs without a Market Cap column to include anyway (lowercase tab names).
-EXTRA_TABS = {"indices", "forex", "etf"}
+EXTRA_TABS = {"indices", "forex", "etf", "commodities"}
 # Tabs with this column C header use Yahoo Finance data + Lightweight Charts.
 YAHOO_HEADER = "yahoo symbol"
 DAILY_LOAD_DAYS = 365   # 1D view: daily candles loaded (scroll or zoom out to see them)
