@@ -28,7 +28,7 @@ jobs:
 
       - name: Build pages from the Google Sheet
         run: |
-          pip install openpyxl
+          pip install openpyxl yfinance
           python build_pages.py --out site
 
       - uses: actions/configure-pages@v5
