@@ -478,11 +478,56 @@ def _sig(x):
     return float(f"{float(x):.6g}")
 
 
+def _aggregate(daily, period_start):
+    """Group daily [date, o, h, l, c] bars into weekly or monthly candles."""
+    out = []
+    for t, o, h, l, c in daily:
+        key = period_start(date.fromisoformat(t)).isoformat()
+        if out and out[-1][0] == key:
+            bar = out[-1]
+            bar[2], bar[3], bar[4] = max(bar[2], h), min(bar[3], l), c
+        else:
+            out.append([key, o, h, l, c])
+    return out
+
+
 def fetch_yahoo(symbols):
-    """Return {symbol: {"d": [...], "w": [...]}} with [date, o, h, l, c] bars."""
+    """Return {symbol: {"d": [...], "w": [...], "m": [...]}} with [date, o, h, l, c] bars.
+
+    Only daily candles are downloaded. Weekly and monthly candles are built from them,
+    because Yahoo's own weekly/monthly bars sometimes carry a bad high or low on the
+    current, unfinished candle (a long false wick)."""
     out = {sym: {"d": [], "w": [], "m": []} for sym in symbols}
     if not symbols:
         return out
+    import pandas as pd
+    import yfinance as yf
+
+    cutoff = (date.today() - timedelta(days=365 * HISTORY_YEARS + 2)).isoformat()
+    try:
+        df = yf.download(symbols, period=f"{HISTORY_YEARS}y", interval="1d", group_by="ticker",
+                         auto_adjust=False, progress=False, threads=True)
+    except Exception as e:  # network / rate limit: leave these charts empty
+        print(f"Yahoo daily download failed: {e}")
+        return out
+    for sym in symbols:
+        try:
+            sub = df[sym] if isinstance(df.columns, pd.MultiIndex) else df
+        except KeyError:
+            continue
+        sub = sub.dropna(subset=["Open", "High", "Low", "Close"])
+        by_date = {}
+        for ts, row in sub.iterrows():
+            t = ts.strftime("%Y-%m-%d")
+            if t < cutoff:
+                continue
+            o, h, l, c = (_sig(row[k]) for k in ("Open", "High", "Low", "Close"))
+            by_date[t] = [t, o, max(o, h, l, c), min(o, h, l, c), c]
+        daily = [by_date[t] for t in sorted(by_date)]
+        out[sym]["d"] = daily
+        out[sym]["w"] = _aggregate(daily, lambda d: d - timedelta(days=d.weekday()))
+        out[sym]["m"] = _aggregate(daily, lambda d: d.replace(day=1))
+    return out
     import pandas as pd
     import yfinance as yf
 
