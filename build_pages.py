@@ -43,9 +43,8 @@ SKIP_PREFIX = "00"
 # Old layout (positional columns) is still read, so the site keeps working during the switch.
 EXTRA_TABS = {"indices", "forex", "etf", "commodities"}
 YAHOO_HEADER = "yahoo symbol"
-DAILY_LOAD_DAYS = 365   # 1D view: daily candles loaded (scroll or zoom out to see them)
-DAILY_VISIBLE_DAYS = 80 # 1D view: calendar days shown when the chart opens or is reset
-WEEKLY_YEARS = 2     # 1W view: last 2 years of weekly candles
+HISTORY_YEARS = 5         # Yahoo charts: years of daily, weekly and monthly candles loaded
+VISIBLE_DAYS = {"1D": 80, "1W": 730, "1M": None}  # shown on open/reset (None = everything)
 # Tabs whose funds get a top-10 holdings table (from Yahoo Finance) under each chart.
 # Yahoo symbol comes from column D; if empty it's derived from the TradingView symbol.
 HOLDINGS_TABS = {"etf"}
@@ -100,8 +99,9 @@ PAGE = r"""<!DOCTYPE html>
   .card .head { display: flex; align-items: baseline; gap: 12px; padding: 12px 16px;
                 border-bottom: 1px solid var(--rule); }
   .ticker { font-weight: 600; font-size: 1.25rem; color: var(--accent); }
-  .name { font-size: 1rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cap { font-size: 0.95rem; color: var(--muted); white-space: nowrap; }
+  .name { font-size: 1rem; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .head .flag { flex: none; font-size: 0.95rem; }
+  .cap { font-size: 0.95rem; color: var(--muted); white-space: nowrap; margin-left: auto; }
   .chart { height: 420px; }
   .chart .tradingview-widget-container, .chart .tradingview-widget-container__widget { height: 100%; width: 100%; }
   .chart { position: relative; }
@@ -130,7 +130,7 @@ PAGE = r"""<!DOCTYPE html>
   .holdings .none { color: var(--muted); }
   .analyst { border-top: 1px solid var(--rule); padding: 12px 16px; }
   .anote { color: var(--muted); font-size: 0.8rem; margin: 0 0 6px; }
-  .cap .flag { margin-right: 8px; letter-spacing: 0.05em; }
+
   .arow { display: flex; gap: 8px; align-items: stretch; }
   .abox { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); border: 1px solid var(--rule);
           border-radius: 6px; background: var(--card); }
@@ -168,6 +168,7 @@ __NAV__
   <div class="tf" role="group" aria-label="Chart resolution">
     <button type="button" data-tf="1D" aria-pressed="true">1D</button>
     <button type="button" data-tf="1W" aria-pressed="false">1W</button>
+    <button type="button" data-tf="1M" aria-pressed="false">1M</button>
   </div>
   <span></span>
 </header>
@@ -184,7 +185,8 @@ TV_SCRIPT = r"""<script>
   // so 1D sets no range and relies on the chart's default zoom of a few months.
   const TF = {
     "1D": { interval: "D" },
-    "1W": { interval: "W", range: "24M" }
+    "1W": { interval: "W", range: "24M" },
+    "1M": { interval: "M" }
   };
   const fmtCap = s => {
     if (s.cap == null) return "n/a";
@@ -204,6 +206,7 @@ TV_SCRIPT = r"""<script>
 
   // Analyst box: a = { s: [[n, median, avg] for 2M, 4M], r: [[date, firm, stance, action, target], ...] }
   const FLAGS = { CA: "🇨🇦", US: "🇺🇸", CAUS: "🇨🇦 🇺🇸" };
+  const FLAG_TITLES = { CA: "Listed in Canada", US: "Listed in the US", CAUS: "Listed in Canada and the US" };
   const LABELS = ["# TP 2M", "MED TP 2M", "AVG TP 2M", "# TP 4M", "MED TP 4M", "AVG TP 4M"];
   const tp = v => v == null ? "—" : v.toFixed(2);
   function analystHtml(s) {
@@ -240,7 +243,8 @@ TV_SCRIPT = r"""<script>
       <div class="head">
         <span class="ticker">${esc(s.t)}</span>
         <span class="name" title="${esc(s.name)}">${esc(s.name)}</span>
-        ${HAS_CAPS ? `<span class="cap">${FLAGS[s.flag] ? `<span class="flag">${FLAGS[s.flag]}</span>` : ""}Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
+        ${FLAGS[s.flag] ? `<span class="flag" title="${FLAG_TITLES[s.flag]}">${FLAGS[s.flag]}</span>` : ""}
+        ${HAS_CAPS ? `<span class="cap">Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
       </div>
       <div class="chart"><div class="tradingview-widget-container"></div></div>
       ${s.h === undefined ? "" : holdingsHtml(s)}
@@ -278,10 +282,11 @@ TV_SCRIPT = r"""<script>
 
 LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
-  // Each symbol carries d (daily, last year) and w (weekly, last 2 years) bars:
+  // Each symbol carries d (daily), w (weekly) and m (monthly) bars for the last 5 years:
   // [date, open, high, low, close]
   const stocks = __DATA__;
-  const VISIBLE_DAYS = __VISIBLE_DAYS__;  // 1D opens on this many calendar days
+  const VISIBLE_DAYS = __VISIBLE_DAYS__;  // calendar days shown on open/reset per resolution
+  const KEY = { "1D": "d", "1W": "w", "1M": "m" };
   const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const bars = a => a.map(([time, open, high, low, close]) => ({ time, open, high, low, close }));
   const UP = "#089981", DOWN = "#f23645";
@@ -355,14 +360,14 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
                          `L <b style="color:${color}">${fmt(bar.low)}</b>C <b style="color:${color}">${fmt(bar.close)}</b>${chg}`;
     };
     const entry = { s, chart, series, data: [], tf: "1D", showLast: null };
-    // Default view: last VISIBLE_DAYS on 1D, everything on 1W.
+    // Default view: the last VISIBLE_DAYS[tf] calendar days (everything when null).
     entry.view = () => {
-      const ts = chart.timeScale(), d = entry.data;
+      const ts = chart.timeScale(), d = entry.data, days = VISIBLE_DAYS[entry.tf];
       chart.priceScale("right").applyOptions({ autoScale: true });
-      if (entry.tf !== "1D" || !d.length) { ts.fitContent(); return; }
+      if (!days || !d.length) { ts.fitContent(); return; }
       const to = d[d.length - 1].time;
       const start = new Date(to + "T00:00:00Z");
-      start.setUTCDate(start.getUTCDate() - VISIBLE_DAYS);
+      start.setUTCDate(start.getUTCDate() - days);
       const from = start.toISOString().slice(0, 10);
       const i = d.findIndex(x => x.time >= from);
       ts.setVisibleLogicalRange({ from: Math.max(0, i) - 0.5, to: d.length - 0.5 });
@@ -420,7 +425,7 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
     charts.forEach(c => {
       if (!c) return;
       c.tf = tf;
-      c.data = bars((tf === "1D" ? c.s.d : c.s.w) || []);
+      c.data = bars(c.s[KEY[tf]] || []);
       c.series.setData(c.data);
       c.view();
       c.showLast();
@@ -475,14 +480,15 @@ def _sig(x):
 
 def fetch_yahoo(symbols):
     """Return {symbol: {"d": [...], "w": [...]}} with [date, o, h, l, c] bars."""
-    out = {sym: {"d": [], "w": []} for sym in symbols}
+    out = {sym: {"d": [], "w": [], "m": []} for sym in symbols}
     if not symbols:
         return out
     import pandas as pd
     import yfinance as yf
 
-    cutoff = (date.today() - timedelta(days=DAILY_LOAD_DAYS)).isoformat()
-    for key, period, interval in (("d", "2y", "1d"), ("w", f"{WEEKLY_YEARS}y", "1wk")):
+    cutoff = (date.today() - timedelta(days=365 * HISTORY_YEARS + 2)).isoformat()
+    period = f"{HISTORY_YEARS}y"
+    for key, interval in (("d", "1d"), ("w", "1wk"), ("m", "1mo")):
         try:
             df = yf.download(symbols, period=period, interval=interval, group_by="ticker",
                              auto_adjust=False, progress=False, threads=True)
@@ -498,7 +504,7 @@ def fetch_yahoo(symbols):
             by_date = {}
             for ts, row in sub.iterrows():
                 t = ts.strftime("%Y-%m-%d")
-                if key == "d" and t < cutoff:
+                if t < cutoff:
                     continue
                 by_date[t] = [t] + [_sig(row[c]) for c in ("Open", "High", "Low", "Close")]
             out[sym][key] = [by_date[t] for t in sorted(by_date)]
@@ -693,7 +699,7 @@ def main():
     for _, _, rows, _, yahoo in pages:
         if yahoo:
             for r in rows:
-                r.update(ydata.get(r["y"], {"d": [], "w": []}))
+                r.update(ydata.get(r["y"], {"d": [], "w": [], "m": []}))
     hsyms = sorted({r["ys"] for _, _, rows, _, _ in pages for r in rows if "ys" in r})
     hdata = fetch_holdings(hsyms)
     for _, _, rows, _, _ in pages:
@@ -735,12 +741,12 @@ def main():
                        f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
                        f" {ANALYST_WINDOWS[1]} days.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
-                    .replace("__VISIBLE_DAYS__", str(DAILY_VISIBLE_DAYS))
+                    .replace("__VISIBLE_DAYS__", json.dumps(VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
                     .replace("__NAV__", nav(fname))
                     .replace("__FOOTER__", footer)
                     .replace("__HAS_CAPS__", "true" if has_caps else "false")
-                    .replace("__DATA__", json.dumps(rows, ensure_ascii=False, indent=1)))
+                    .replace("__DATA__", json.dumps(rows, ensure_ascii=False, separators=(",", ":"))))
         (out / fname).write_text(page, encoding="utf-8")
         if yahoo:
             note = f"(Yahoo; {sum(not r['d'] for r in rows)} without data)"
