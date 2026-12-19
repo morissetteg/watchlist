@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Build one TradingView chart page per watchlist tab from the published Google Sheet.
+"""Build one chart page per watchlist tab from the published Google Sheet.
 
-Reads every tab whose column E header is "Market Cap" (equity tabs, sorted by market cap)
-plus the tabs named in EXTRA_TABS (no market cap, kept in sheet order), and writes
-<tab>.html plus an index.html into the output folder. Pages follow the sheet's tab order.
-
-Tabs whose column C header is "Yahoo symbol" are drawn with TradingView's open-source
-Lightweight Charts library from Yahoo Finance prices fetched at build time, instead of
-TradingView embeds (for symbols TradingView won't show in embedded charts).
+Each tab's row 1 names its columns: ticker, name, trading_view_symbol, google_finance_symbol,
+yahoo_finance_symbol, market_cap, boolean_percentage. Every tab becomes a page, in sheet order,
+except tabs whose name starts with "00". Tabs with market caps are sorted by market cap.
+A tab with no trading_view_symbol values is drawn with TradingView's open-source Lightweight
+Charts from Yahoo Finance prices fetched at build time (for symbols TradingView won't embed).
+The older positional layout is still understood.
 
 Usage:
     python build_pages.py --out ./watchlist-pages
@@ -24,16 +23,30 @@ from zoneinfo import ZoneInfo
 
 from openpyxl import load_workbook
 
-SHEET_XLSX = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vQWZEUeoRauMtLXrP6HqdZOXiH55q-"
-              "H84BnaUqmJcf0Si5JzIW6wdnRONeCyNyF9lWWgcuYCcTiz69T/pub?output=xlsx")
+SHEET_XLSX = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vSZDYnrVjvvuCJhHz0uZSqHHdi1RIhb_"
+              "8to2HVJn1JXJZIlMFvUxK367zhv6g1mCQ39tmLyvP9D62_b/pub?output=xlsx")
 CAD_PREFIXES = {"TSE", "CVE", "NEO", "CNSX"}  # GoogleFinance prefixes quoted in CAD
-# Tabs without a Market Cap column to include anyway (lowercase tab names).
+# Sheet layout: row 1 holds these headers, in any order. Every tab is a watchlist page
+# except tabs whose name starts with SKIP_PREFIX. A tab with no trading_view_symbol
+# values is drawn from Yahoo Finance data with Lightweight Charts instead of TradingView.
+COLUMNS = {
+    "t": "ticker", "name": "name", "tv": "trading_view_symbol", "gf": "google_finance_symbol",
+    "ys": "yahoo_finance_symbol", "cap": "market_cap", "pct": "boolean_percentage",
+}
+SKIP_PREFIX = "00"
+# Old layout (positional columns) is still read, so the site keeps working during the switch.
 EXTRA_TABS = {"indices", "forex", "etf", "commodities"}
-# Tabs with this column C header use Yahoo Finance data + Lightweight Charts.
 YAHOO_HEADER = "yahoo symbol"
 DAILY_LOAD_DAYS = 365   # 1D view: daily candles loaded (scroll or zoom out to see them)
 DAILY_VISIBLE_DAYS = 80 # 1D view: calendar days shown when the chart opens or is reset
 WEEKLY_YEARS = 2     # 1W view: last 2 years of weekly candles
+# Tabs whose funds get a top-10 holdings table (from Yahoo Finance) under each chart.
+# Yahoo symbol comes from column D; if empty it's derived from the TradingView symbol.
+HOLDINGS_TABS = {"etf"}
+TV_TO_YAHOO_SUFFIX = {"TSX": ".TO", "TSXV": ".V", "NEO": ".NE", "CSE": ".CN"}
+# Stock tabs (tabs with market caps) get an analyst price-target box under each chart.
+ANALYST_WINDOWS = (60, 120)   # days: "2M" and "4M" stats
+ANALYST_TABLE_DAYS = 365      # analyst actions listed in the drop-down table
 # Display names for tabs that shouldn't just be title-cased.
 DISPLAY_NAMES = {"etf": "ETF", "ai": "AI", "vtol": "VTOL"}
 
@@ -99,6 +112,41 @@ PAGE = r"""<!DOCTYPE html>
   .navbar button + .gap { margin-left: 8px; }
   .navbar svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8;
                 stroke-linecap: round; stroke-linejoin: round; }
+  .holdings { border-top: 1px solid var(--rule); padding: 10px 16px 12px; font-size: 0.85rem; }
+  .holdings h3 { margin: 0 0 6px; font-size: 0.8rem; font-weight: 400; color: var(--muted);
+                 text-transform: uppercase; letter-spacing: 0.04em; }
+  .holdings table { width: 100%; border-collapse: collapse; }
+  .holdings td { padding: 3px 0; border-bottom: 1px solid #1a1a1a; }
+  .holdings tr:last-child td { border-bottom: none; }
+  .holdings td.sym { width: 5.5em; font-weight: 600; }
+  .holdings td.nm { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0; }
+  .holdings td.w { width: 4.5em; text-align: right; font-variant-numeric: tabular-nums; }
+  .holdings .none { color: var(--muted); }
+  .analyst { border-top: 1px solid var(--rule); padding: 12px 16px; }
+  .arow { display: flex; gap: 8px; align-items: stretch; }
+  .abox { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); border: 1px solid var(--rule);
+          border-radius: 6px; background: var(--card); }
+  .abox .m { padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .abox .m + .m { border-left: 1px solid var(--rule); }
+  .abox .m:nth-child(4) { border-left-color: #4a4a4a; }
+  .abox .m span { font-size: 0.72rem; color: var(--muted); letter-spacing: 0.03em; white-space: nowrap; }
+  .abox .m b { font-weight: 600; font-size: 1rem; font-variant-numeric: tabular-nums; }
+  .abox.empty { display: block; padding: 8px 12px; color: var(--muted); font-size: 0.85rem; }
+  .atoggle { width: 36px; flex: none; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
+             background: var(--card); color: var(--ink); display: grid; place-items: center; }
+  .atoggle:hover { border-color: var(--accent); }
+  .atoggle svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
+                 stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+  .atoggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .atable { margin-top: 8px; max-height: 280px; overflow: auto; border: 1px solid var(--rule); border-radius: 6px; }
+  .atable table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  .atable th { position: sticky; top: 0; background: #141414; color: var(--muted); font-weight: 400;
+               text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--rule); }
+  .atable td { padding: 5px 10px; border-bottom: 1px solid #1a1a1a; white-space: nowrap; }
+  .atable td.num, .atable th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .atable td.firm { white-space: normal; }
+  @media (max-width: 560px) { .abox { grid-template-columns: repeat(3, 1fr); }
+    .abox .m:nth-child(4) { border-left: none; } .abox .m:nth-child(n+4) { border-top: 1px solid var(--rule); } }
   .nodata { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 0.95rem; }
   footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
 </style>
@@ -137,7 +185,44 @@ TV_SCRIPT = r"""<script>
   };
   const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
+  function holdingsHtml(s) {
+    if (!s.h || !s.h.length)
+      return `<div class="holdings"><h3>Top holdings</h3><span class="none">Not available on Yahoo Finance</span></div>`;
+    const rows = s.h.map(([sym, name, w]) =>
+      `<tr><td class="sym">${esc(sym)}</td><td class="nm" title="${esc(name)}">${esc(name)}</td>` +
+      `<td class="w">${w == null ? "" : w.toFixed(2) + "%"}</td></tr>`).join("");
+    return `<div class="holdings"><h3>Top ${s.h.length} holdings</h3><table>${rows}</table></div>`;
+  }
+
+  // Analyst box: a = { s: [[n, median, avg] for 2M, 4M], r: [[date, firm, stance, action, target], ...] }
+  const LABELS = ["# TP 2M", "MED TP 2M", "AVG TP 2M", "# TP 4M", "MED TP 4M", "AVG TP 4M"];
+  const tp = v => v == null ? "—" : v.toFixed(2);
+  function analystHtml(s) {
+    const a = s.a;
+    if (!a || !a.r || !a.r.length)
+      return `<div class="analyst"><div class="abox empty">No analyst data on Yahoo Finance</div></div>`;
+    const vals = a.s.flatMap(([n, med, avg]) => [String(n), n ? tp(med) : "—", n ? tp(avg) : "—"]);
+    const cells = LABELS.map((l, i) => `<div class="m"><span>${l}</span><b>${vals[i]}</b></div>`).join("");
+    const rows = a.r.map(([d, firm, stance, action, t]) =>
+      `<tr><td>${esc(d)}</td><td class="firm">${esc(firm)}</td><td>${esc(stance)}</td>` +
+      `<td class="num">${t == null ? "—" : t.toFixed(2)}</td></tr>`).join("");
+    return `<div class="analyst">
+      <div class="arow"><div class="abox">${cells}</div>
+        <button type="button" class="atoggle" aria-expanded="false" title="Show analyst actions"
+                aria-label="Show analyst actions"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
+      <div class="atable" hidden><table><thead><tr><th>Date</th><th>Firm</th><th>Stance</th>
+        <th class="num">Target</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  }
+
   const grid = document.getElementById("grid");
+  grid.addEventListener("click", e => {
+    const b = e.target.closest(".atoggle");
+    if (!b) return;
+    const open = b.getAttribute("aria-expanded") !== "true";
+    b.setAttribute("aria-expanded", String(open));
+    b.title = b.ariaLabel = open ? "Hide analyst actions" : "Show analyst actions";
+    b.closest(".analyst").querySelector(".atable").hidden = !open;
+  });
   const holders = stocks.map(s => {
     const card = document.createElement("section");
     card.className = "card";
@@ -147,7 +232,9 @@ TV_SCRIPT = r"""<script>
         <span class="name" title="${esc(s.name)}">${esc(s.name)}</span>
         ${HAS_CAPS ? `<span class="cap">Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
       </div>
-      <div class="chart"><div class="tradingview-widget-container"></div></div>`;
+      <div class="chart"><div class="tradingview-widget-container"></div></div>
+      ${s.h === undefined ? "" : holdingsHtml(s)}
+      ${s.a === undefined ? "" : analystHtml(s)}`;
     grid.appendChild(card);
     return { s, box: card.querySelector(".tradingview-widget-container") };
   });
@@ -408,6 +495,111 @@ def fetch_yahoo(symbols):
     return out
 
 
+def fetch_holdings(symbols):
+    """Return {symbol: [[ticker, name, weight_pct], ...]} (top 10) or [] when unavailable."""
+    out = {}
+    if not symbols:
+        return out
+    import yfinance as yf
+    for sym in symbols:
+        try:
+            df = yf.Ticker(sym).funds_data.top_holdings
+        except Exception as e:  # no fund data, network, rate limit
+            print(f"Holdings for {sym} unavailable: {e}")
+            out[sym] = []
+            continue
+        rows = []
+        if df is not None and not df.empty:
+            name_col = next((c for c in df.columns if "name" in c.lower()), None)
+            w_col = next((c for c in df.columns if "percent" in c.lower() or "weight" in c.lower()), None)
+            for idx, r in df.head(10).iterrows():
+                name = str(r[name_col]) if name_col and r[name_col] == r[name_col] else ""
+                w = float(r[w_col]) * 100 if w_col and r[w_col] == r[w_col] else None
+                rows.append([str(idx), name, round(w, 2) if w is not None else None])
+        out[sym] = rows
+    return out
+
+
+def _truthy(v):
+    return v is True or str(v or "").strip().lower() in {"true", "yes", "1", "x"}
+
+
+def read_tab(ws):
+    """Return the tab's rows as dicts with keys t, name, tv, gf, ys, cap, pct, or None to skip."""
+    heads = [str(c.value or "").strip().lower() for c in ws[1]]
+    new_layout = COLUMNS["tv"] in heads or COLUMNS["ys"] in heads
+    if new_layout:
+        if ws.title.strip().startswith(SKIP_PREFIX):
+            return None
+        col = {k: heads.index(h) if h in heads else None for k, h in COLUMNS.items()}
+    else:  # old layout: A ticker, B name, C TradingView or Yahoo symbol, D, E Market Cap
+        yahoo = heads[2:3] == [YAHOO_HEADER]
+        has_cap = heads[4:5] == ["market cap"]
+        if not (yahoo or has_cap or ws.title.strip().lower() in EXTRA_TABS):
+            return None
+        holdings = ws.title.strip().lower() in HOLDINGS_TABS
+        col = {"t": 0, "name": 1, "tv": None if yahoo else 2,
+               "gf": None if yahoo or holdings else 3, "ys": 2 if yahoo else (3 if holdings else None),
+               "cap": 4 if has_cap else None, "pct": 3 if yahoo else None}
+    rows = []
+    for r in ws.iter_rows(min_row=2, values_only=True):
+        get = lambda k: r[col[k]] if col[k] is not None and col[k] < len(r) else None
+        row = {k: get(k) for k in col}
+        for k in ("t", "name", "tv", "gf", "ys"):
+            row[k] = str(row[k]).strip() if row[k] not in (None, "") else ""
+        if row["tv"] or row["ys"]:
+            rows.append(row)
+    return rows
+
+
+def fetch_analysts(symbols):
+    """Return {symbol: {"s": [[n, median, avg] per window], "r": [[date, firm, stance, action, tp]]}}
+    or None for a symbol when Yahoo couldn't be reached."""
+    out = {}
+    if not symbols:
+        return out
+    import statistics
+    from concurrent.futures import ThreadPoolExecutor
+    import pandas as pd
+    import yfinance as yf
+    today = date.today()
+
+    def one(sym):
+        try:
+            df = yf.Ticker(sym).upgrades_downgrades
+        except Exception as e:
+            print(f"Analyst data for {sym} unavailable: {e}")
+            return sym, None
+        rows = []
+        if df is not None and not df.empty:
+            df = df.reset_index()
+            cols = {c.lower(): c for c in df.columns}
+            dcol = next((c for c in df.columns if "date" in c.lower()), None)
+            tcol = cols.get("currentpricetarget")
+            cutoff = today - timedelta(days=ANALYST_TABLE_DAYS)
+            for _, r in df.iterrows():
+                d = pd.Timestamp(r[dcol]).date() if dcol else None
+                if d is None or d < cutoff:
+                    continue
+                t = r[tcol] if tcol else None
+                t = round(float(t), 2) if t is not None and pd.notna(t) and float(t) > 0 else None
+                pick = lambda k: str(r[cols[k]]) if k in cols and pd.notna(r[cols[k]]) else ""
+                rows.append([d.isoformat(), pick("firm"), pick("tograde"), pick("action"), t])
+        rows.sort(key=lambda x: x[0], reverse=True)
+        stats = []
+        for days in ANALYST_WINDOWS:
+            since = (today - timedelta(days=days)).isoformat()
+            tps = [x[4] for x in rows if x[0] >= since and x[4] is not None]
+            stats.append([len(tps), round(statistics.median(tps), 2) if tps else None,
+                          round(statistics.fmean(tps), 2) if tps else None])
+        return sym, {"s": stats, "r": rows}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for sym, res in pool.map(one, symbols):
+            out[sym] = res
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", default=SHEET_XLSX)
@@ -422,25 +614,31 @@ def main():
     pages = []
 
     for ws in wb:
-        yahoo = str(ws.cell(1, 3).value or "").strip().lower() == YAHOO_HEADER
-        has_caps = not yahoo and str(ws.cell(1, 5).value or "").strip().lower() == "market cap"
-        if not (yahoo or has_caps or ws.title.strip().lower() in EXTRA_TABS):
+        raw = read_tab(ws)
+        if not raw:
             continue
+        yahoo = not any(r["tv"] for r in raw)
+        has_caps = not yahoo and any(isinstance(r["cap"], (int, float)) and r["cap"] > 0 for r in raw)
+        holdings = ws.title.strip().lower() in HOLDINGS_TABS
         rows = []
-        for r in ws.iter_rows(min_row=2, values_only=True):
-            r = tuple(r) + (None,) * 5
-            t, name, tv, gf, cap = r[:5]
-            if not tv:
-                continue
-            tv = str(tv).strip()
+        for r in raw:
             if yahoo:
-                # Column D ("Percent"): TRUE shows values as percentages (e.g. yields).
-                pct = gf is True or str(gf or "").strip().lower() in {"true", "yes", "1", "x"}
-                rows.append({"t": t or tv, "name": name or "", "y": tv, "pct": pct})
+                if r["ys"]:
+                    rows.append({"t": r["t"] or r["ys"], "name": r["name"], "y": r["ys"],
+                                 "pct": _truthy(r["pct"])})
                 continue
-            row = {"t": t or tv.split(":")[-1], "name": name or "", "tv": tv}
-            if has_caps:
-                row["cur"] = "CAD" if str(gf or "").split(":")[0] in CAD_PREFIXES else "USD"
+            if not r["tv"]:
+                continue  # a TradingView tab: rows without a TradingView symbol are skipped
+            tv = r["tv"]
+            row = {"t": r["t"] or tv.split(":")[-1], "name": r["name"], "tv": tv}
+            if holdings:
+                ex, _, tk = tv.partition(":")
+                row["ys"] = r["ys"] or tk + TV_TO_YAHOO_SUFFIX.get(ex, "")
+            if has_caps:  # stock tab: analyst targets from Yahoo
+                ex, _, tk = tv.partition(":")
+                row["as"] = r["ys"] or tk.replace(".", "-") + TV_TO_YAHOO_SUFFIX.get(ex, "")
+                cap = r["cap"]
+                row["cur"] = "CAD" if r["gf"].split(":")[0] in CAD_PREFIXES else "USD"
                 row["cap"] = cap if isinstance(cap, (int, float)) and cap > 0 else None
             rows.append(row)
         if not rows:
@@ -461,6 +659,18 @@ def main():
         if yahoo:
             for r in rows:
                 r.update(ydata.get(r["y"], {"d": [], "w": []}))
+    hsyms = sorted({r["ys"] for _, _, rows, _, _ in pages for r in rows if "ys" in r})
+    hdata = fetch_holdings(hsyms)
+    for _, _, rows, _, _ in pages:
+        for r in rows:
+            if "ys" in r:
+                r["h"] = hdata.get(r.pop("ys"), [])
+    asyms = sorted({r["as"] for _, _, rows, _, _ in pages for r in rows if "as" in r})
+    adata = fetch_analysts(asyms)
+    for _, _, rows, _, _ in pages:
+        for r in rows:
+            if "as" in r:
+                r["a"] = adata.get(r.pop("as"))
     stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
 
     def nav(current):
@@ -475,9 +685,13 @@ def main():
         if yahoo:
             footer = (f"Prices from Yahoo Finance as of {stamp}, refreshed hourly. "
                       "Charts by TradingView Lightweight Charts.")
+        elif any("h" in r for r in rows):
+            footer += f" Top holdings from Yahoo Finance as of {stamp}."
         elif has_caps:
             footer += (f" Market caps from Google Finance as of {asof}, in each listing’s currency;"
-                       f" sorted using USD/CAD {args.usdcad:.2f}.")
+                       f" sorted using USD/CAD {args.usdcad:.2f}. Analyst price targets from Yahoo Finance"
+                       f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
+                       f" {ANALYST_WINDOWS[1]} days.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
                     .replace("__VISIBLE_DAYS__", str(DAILY_VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
