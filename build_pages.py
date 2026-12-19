@@ -13,6 +13,7 @@ Usage:
     python build_pages.py --source watchlist.xlsx --out ./watchlist-pages   # local file instead
 """
 import argparse
+import copy
 import html
 import io
 import json
@@ -32,7 +33,12 @@ CAD_PREFIXES = {"TSE", "CVE", "NEO", "CNSX"}  # GoogleFinance prefixes quoted in
 COLUMNS = {
     "t": "ticker", "name": "name", "tv": "trading_view_symbol", "gf": "google_finance_symbol",
     "ys": "yahoo_finance_symbol", "cap": "market_cap", "pct": "boolean_percentage",
+    "dual": "boolean_dual_listed",
 }
+CA_TV_PREFIXES = {"TSX", "TSXV", "NEO", "CSE"}     # TradingView prefixes of Canadian listings
+# Analyst targets from Yahoo are in USD for dual-listed companies (copied from the US listing),
+# so those are converted to CAD. Canada-only companies' targets appear to be in CAD already.
+CONVERT_CANADA_ONLY = False
 SKIP_PREFIX = "00"
 # Old layout (positional columns) is still read, so the site keeps working during the switch.
 EXTRA_TABS = {"indices", "forex", "etf", "commodities"}
@@ -123,6 +129,8 @@ PAGE = r"""<!DOCTYPE html>
   .holdings td.w { width: 4.5em; text-align: right; font-variant-numeric: tabular-nums; }
   .holdings .none { color: var(--muted); }
   .analyst { border-top: 1px solid var(--rule); padding: 12px 16px; }
+  .anote { color: var(--muted); font-size: 0.8rem; margin: 0 0 6px; }
+  .cap .flag { margin-right: 8px; letter-spacing: 0.05em; }
   .arow { display: flex; gap: 8px; align-items: stretch; }
   .abox { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); border: 1px solid var(--rule);
           border-radius: 6px; background: var(--card); }
@@ -195,6 +203,7 @@ TV_SCRIPT = r"""<script>
   }
 
   // Analyst box: a = { s: [[n, median, avg] for 2M, 4M], r: [[date, firm, stance, action, target], ...] }
+  const FLAGS = { CA: "🇨🇦", US: "🇺🇸", CAUS: "🇨🇦 🇺🇸" };
   const LABELS = ["# TP 2M", "MED TP 2M", "AVG TP 2M", "# TP 4M", "MED TP 4M", "AVG TP 4M"];
   const tp = v => v == null ? "—" : v.toFixed(2);
   function analystHtml(s) {
@@ -206,7 +215,8 @@ TV_SCRIPT = r"""<script>
     const rows = a.r.map(([d, firm, stance, action, t]) =>
       `<tr><td>${esc(d)}</td><td class="firm">${esc(firm)}</td><td>${esc(stance)}</td>` +
       `<td class="num">${t == null ? "—" : t.toFixed(2)}</td></tr>`).join("");
-    return `<div class="analyst">
+    const note = a.fx ? `<div class="anote">* Prices converted from USD to CAD at ${a.fx.toFixed(4)}</div>` : "";
+    return `<div class="analyst">${note}
       <div class="arow"><div class="abox">${cells}</div>
         <button type="button" class="atoggle" aria-expanded="false" title="Show analyst actions"
                 aria-label="Show analyst actions"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
@@ -230,7 +240,7 @@ TV_SCRIPT = r"""<script>
       <div class="head">
         <span class="ticker">${esc(s.t)}</span>
         <span class="name" title="${esc(s.name)}">${esc(s.name)}</span>
-        ${HAS_CAPS ? `<span class="cap">Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
+        ${HAS_CAPS ? `<span class="cap">${FLAGS[s.flag] ? `<span class="flag">${FLAGS[s.flag]}</span>` : ""}Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
       </div>
       <div class="chart"><div class="tradingview-widget-container"></div></div>
       ${s.h === undefined ? "" : holdingsHtml(s)}
@@ -520,6 +530,10 @@ def fetch_holdings(symbols):
     return out
 
 
+def ex_of(symbol):
+    return str(symbol).split(":")[0].strip().upper()
+
+
 def _truthy(v):
     return v is True or str(v or "").strip().lower() in {"true", "yes", "1", "x"}
 
@@ -550,6 +564,19 @@ def read_tab(ws):
         if row["tv"] or row["ys"]:
             rows.append(row)
     return rows
+
+
+def fetch_usdcad():
+    """Latest USD/CAD close from Yahoo (CAD=X), or None if unavailable."""
+    try:
+        import yfinance as yf
+        df = yf.download("CAD=X", period="5d", interval="1d", progress=False, auto_adjust=False)
+        close = df["Close"].dropna()
+        v = float(close.iloc[-1].iloc[0] if hasattr(close.iloc[-1], "iloc") else close.iloc[-1])
+        return v if 0.5 < v < 3 else None
+    except Exception as e:
+        print(f"USD/CAD rate unavailable: {e}")
+        return None
 
 
 def fetch_analysts(symbols):
@@ -613,6 +640,10 @@ def main():
     asof = date.today().strftime("%b %d, %Y")
     pages = []
 
+    fx = fetch_usdcad()
+    fx_live = fx is not None
+    fx = fx or args.usdcad
+    print(f"USD/CAD: {fx:.4f} ({'live from Yahoo' if fx_live else 'fallback'})")
     for ws in wb:
         raw = read_tab(ws)
         if not raw:
@@ -634,7 +665,11 @@ def main():
             if holdings:
                 ex, _, tk = tv.partition(":")
                 row["ys"] = r["ys"] or tk + TV_TO_YAHOO_SUFFIX.get(ex, "")
-            if has_caps:  # stock tab: analyst targets from Yahoo
+            if has_caps:  # stock tab: listing flag + analyst targets from Yahoo
+                canadian = ex_of(tv) in CA_TV_PREFIXES or r["gf"].split(":")[0] in CAD_PREFIXES
+                dual = _truthy(r.get("dual"))
+                row["flag"] = "CAUS" if dual else ("CA" if canadian else "US")
+                row["to_cad"] = dual or (canadian and CONVERT_CANADA_ONLY)
                 ex, _, tk = tv.partition(":")
                 row["as"] = r["ys"] or tk.replace(".", "-") + TV_TO_YAHOO_SUFFIX.get(ex, "")
                 cap = r["cap"]
@@ -648,7 +683,7 @@ def main():
             def usd(r):
                 if r["cap"] is None:
                     return -1
-                return r["cap"] / args.usdcad if r["cur"] == "CAD" else r["cap"]
+                return r["cap"] / fx if r["cur"] == "CAD" else r["cap"]
             rows.sort(key=usd, reverse=True)
         title = DISPLAY_NAMES.get(ws.title.strip().lower(), ws.title.replace("_", " ").title())
         pages.append((f"{ws.title}.html", title, rows, has_caps, yahoo))
@@ -670,7 +705,14 @@ def main():
     for _, _, rows, _, _ in pages:
         for r in rows:
             if "as" in r:
-                r["a"] = adata.get(r.pop("as"))
+                a = copy.deepcopy(adata.get(r.pop("as")))
+                if a and r.pop("to_cad", False):  # Canadian and dual-listed: USD targets -> CAD
+                    cv = lambda v: None if v is None else round(v * fx, 2)
+                    a["s"] = [[n, cv(med), cv(avg)] for n, med, avg in a["s"]]
+                    a["r"] = [x[:4] + [cv(x[4])] for x in a["r"]]
+                    a["fx"] = round(fx, 4)
+                r["a"] = a
+            r.pop("to_cad", None)
     stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
 
     def nav(current):
@@ -689,7 +731,7 @@ def main():
             footer += f" Top holdings from Yahoo Finance as of {stamp}."
         elif has_caps:
             footer += (f" Market caps from Google Finance as of {asof}, in each listing’s currency;"
-                       f" sorted using USD/CAD {args.usdcad:.2f}. Analyst price targets from Yahoo Finance"
+                       f" sorted using USD/CAD {fx:.4f}. Analyst price targets from Yahoo Finance"
                        f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
                        f" {ANALYST_WINDOWS[1]} days.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
