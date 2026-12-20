@@ -122,7 +122,10 @@ PAGE = r"""<!DOCTYPE html>
   .navbar svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8;
                 stroke-linecap: round; stroke-linejoin: round; }
   .holdings { border-top: 1px solid var(--rule); padding: 10px 16px 12px; font-size: 0.85rem; }
-  .holdings h3 { margin: 0 0 6px; font-size: 0.8rem; font-weight: 400; color: var(--muted);
+  .holdings .hrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .holdings .hrow .atoggle { height: 30px; }
+  .holdings .hbody { margin-top: 8px; }
+  .holdings h3 { margin: 0; font-size: 0.8rem; font-weight: 400; color: var(--muted);
                  text-transform: uppercase; letter-spacing: 0.04em; }
   .holdings table { width: 100%; border-collapse: collapse; }
   .holdings td { padding: 3px 0; border-bottom: 1px solid #1a1a1a; }
@@ -204,7 +207,10 @@ TV_SCRIPT = r"""<script>
     const rows = s.h.map(([sym, name, w]) =>
       `<tr><td class="sym">${esc(sym)}</td><td class="nm" title="${esc(name)}">${esc(name)}</td>` +
       `<td class="w">${w == null ? "" : w.toFixed(2) + "%"}</td></tr>`).join("");
-    return `<div class="holdings"><h3>Top ${s.h.length} holdings</h3><table>${rows}</table></div>`;
+    return `<div class="holdings"><div class="hrow"><h3>Top ${s.h.length} holdings</h3>
+      <button type="button" class="atoggle" aria-expanded="false" data-what="holdings" title="Show holdings"
+              aria-label="Show holdings"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
+      <div class="hbody" hidden><table>${rows}</table></div></div>`;
   }
 
   // Analyst box: a = { s: [[n, median, avg] for 2M, 4M], r: [[date, firm, stance, action, target], ...] }
@@ -224,7 +230,7 @@ TV_SCRIPT = r"""<script>
     const note = a.fx ? `<div class="anote">* Prices converted from USD to CAD at ${a.fx.toFixed(4)}</div>` : "";
     return `<div class="analyst">${note}
       <div class="arow"><div class="abox">${cells}</div>
-        <button type="button" class="atoggle" aria-expanded="false" title="Show analyst actions"
+        <button type="button" class="atoggle" aria-expanded="false" data-what="analyst actions" title="Show analyst actions"
                 aria-label="Show analyst actions"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
       <div class="atable" hidden><table><thead><tr><th>Date</th><th>Firm</th><th>Stance</th>
         <th class="num">Target</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
@@ -236,8 +242,9 @@ TV_SCRIPT = r"""<script>
     if (!b) return;
     const open = b.getAttribute("aria-expanded") !== "true";
     b.setAttribute("aria-expanded", String(open));
-    b.title = b.ariaLabel = open ? "Hide analyst actions" : "Show analyst actions";
-    b.closest(".analyst").querySelector(".atable").hidden = !open;
+    b.title = b.ariaLabel = (open ? "Hide " : "Show ") + (b.dataset.what || "details");
+    const host = b.closest(".analyst, .holdings");
+    host.querySelector(".atable, .hbody").hidden = !open;
   });
   const holders = stocks.map(s => {
     const card = document.createElement("section");
