@@ -52,6 +52,9 @@ TV_TO_YAHOO_SUFFIX = {"TSX": ".TO", "TSXV": ".V", "NEO": ".NE", "CSE": ".CN"}
 # Stock tabs (tabs with market caps) get an analyst price-target box under each chart.
 ANALYST_WINDOWS = (60, 120)   # days: "2M" and "4M" stats
 ANALYST_TABLE_DAYS = 365      # analyst actions listed in the drop-down table
+# Last page of the site: one table of analyst metrics for every stock with recent targets,
+# written as plain HTML so Google Sheets can read it with IMPORTHTML.
+RATINGS_FILE, RATINGS_TITLE = "ratings.html", "🎯Ratings"
 # Display names for tabs that shouldn't just be title-cased.
 DISPLAY_NAMES = {"etf": "ETF", "ai": "AI", "vtol": "VTOL"}
 
@@ -101,7 +104,7 @@ PAGE = r"""<!DOCTYPE html>
   .ticker { font-weight: 600; font-size: 1.25rem; color: var(--accent); }
   .name { font-size: 1rem; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .head .flag { flex: none; font-size: 0.95rem; }
-  .cap { font-size: 0.95rem; color: var(--muted); white-space: nowrap; margin-left: auto; }
+  .cap { font-size: 0.95rem; color: var(--ink); white-space: nowrap; margin-left: auto; }
   .chart { height: 420px; }
   .chart .tradingview-widget-container, .chart .tradingview-widget-container__widget { height: 100%; width: 100%; }
   .chart { position: relative; }
@@ -137,7 +140,7 @@ PAGE = r"""<!DOCTYPE html>
   .abox .m { padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .abox .m + .m { border-left: 1px solid var(--rule); }
   .abox .m:nth-child(4) { border-left-color: #4a4a4a; }
-  .abox .m span { font-size: 0.72rem; color: var(--muted); letter-spacing: 0.03em; white-space: nowrap; }
+  .abox .m span { font-size: 0.82rem; color: var(--muted); letter-spacing: 0.03em; white-space: nowrap; }
   .abox .m b { font-weight: 600; font-size: 1rem; font-variant-numeric: tabular-nums; }
   .abox.empty { display: block; padding: 8px 12px; color: var(--muted); font-size: 0.85rem; }
   .atoggle { width: 36px; flex: none; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
@@ -440,6 +443,61 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
   }));
   render("1D");
 </script>
+"""
+
+RATINGS_PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ratings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; --bg: #000; --card: #0d0d0d; --ink: #f2f2f2; --muted: #8c8c8c;
+          --rule: #262626; --accent: #fff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
+  nav.sectors { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px 24px 0; }
+  nav.sectors a { padding: 6px 12px; border: 1px solid var(--rule); border-radius: 6px;
+                  background: var(--card); color: var(--ink); text-decoration: none; font-size: 0.9rem; }
+  nav.sectors a:hover { border-color: var(--accent); }
+  nav.sectors a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  header.page { padding: 24px 24px 4px; }
+  header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+  .note { color: var(--muted); font-size: 0.85rem; margin: 6px 24px 12px; }
+  .wrap { padding: 0 24px 24px; overflow-x: auto; }
+  table { border-collapse: collapse; background: var(--card); border: 1px solid var(--rule);
+          border-radius: 6px; font-size: 0.95rem; min-width: 640px; }
+  th, td { padding: 7px 14px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 400; text-align: right; position: sticky; top: 0; background: #141414; }
+  th:first-child, td:first-child { text-align: left; }
+  td { text-align: right; font-variant-numeric: tabular-nums; }
+  td:first-child { font-weight: 600; }
+  td:nth-child(5), th:nth-child(5) { border-left: 1px solid #3a3a3a; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: #161616; }
+  footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<nav class="sectors">
+__NAV__
+</nav>
+<header class="page"><h1>__TITLE__</h1></header>
+<p class="note">__NOTE__</p>
+<div class="wrap">
+<table id="ratings">
+<thead><tr><th>Ticker</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th></tr></thead>
+<tbody>
+__ROWS__
+</tbody>
+</table>
+</div>
+<footer>Analyst price targets from Yahoo Finance.</footer>
+</body>
+</html>
 """
 
 INDEX = """<!DOCTYPE html>
@@ -768,7 +826,7 @@ def main():
 
     def nav(current):
         items = ['<a href="index.html"' + (' aria-current="page"' if current == "index.html" else "") + '>Home</a>']
-        for f, t, *_ in pages:
+        for f, t in [(p[0], p[1]) for p in pages] + [(RATINGS_FILE, RATINGS_TITLE)]:
             cur = ' aria-current="page"' if f == current else ""
             items.append(f'<a href="{f}"{cur}>{html.escape(t)}</a>')
         return "\n".join(items)
@@ -801,8 +859,32 @@ def main():
             note = "(no market cap)"
         print(f"{fname:20} {len(rows):3} symbols  {note}")
 
+    # Ratings page: every stock with at least one price target in the 4M window, one row per ticker.
+    seen, ratings = set(), []
+    for _, _, rows, has_caps, _ in pages:
+        for r in rows:
+            a = r.get("a") if has_caps else None
+            if a and a["s"][1][0] > 0 and r["t"] not in seen:
+                seen.add(r["t"])
+                ratings.append((r["t"], a))
+    ratings.sort(key=lambda x: x[0])
+    num = lambda v: "" if v is None else f"{v:.2f}"
+    trs = "\n".join(
+        f'<tr><td>{html.escape(t)}</td>' + "".join(
+            f"<td>{n}</td><td>{num(med)}</td><td>{num(avg)}</td>" for n, med, avg in a["s"]) + "</tr>"
+        for t, a in ratings)
+    rnote = (f"{len(ratings)} stocks with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days. "
+             f"2M and 4M cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days. "
+             f"Targets for dual-listed companies are converted from USD to CAD at {fx:.4f}; "
+             f"Canada-only companies are in CAD and US companies in USD. As of {stamp}.")
+    (out / RATINGS_FILE).write_text(
+        RATINGS_PAGE.replace("__NAV__", nav(RATINGS_FILE)).replace("__TITLE__", html.escape(RATINGS_TITLE))
+                    .replace("__NOTE__", html.escape(rnote)).replace("__ROWS__", trs), encoding="utf-8")
+    print(f"{RATINGS_FILE:20} {len(ratings):3} stocks with targets")
+
     links = "\n".join(f'  <li><a href="{f}">{html.escape(t)} <span>· {len(r)}</span></a></li>'
                       for f, t, r, *_ in pages)
+    links += f'\n  <li><a href="{RATINGS_FILE}">{html.escape(RATINGS_TITLE)} <span>· {len(ratings)}</span></a></li>'
     (out / "index.html").write_text(INDEX.replace("__LINKS__", links), encoding="utf-8")
     print(f"\nWrote {len(pages)} pages + index.html to {out.resolve()}")
 
