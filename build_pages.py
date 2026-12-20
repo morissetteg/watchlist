@@ -52,9 +52,10 @@ TV_TO_YAHOO_SUFFIX = {"TSX": ".TO", "TSXV": ".V", "NEO": ".NE", "CSE": ".CN"}
 # Stock tabs (tabs with market caps) get an analyst price-target box under each chart.
 ANALYST_WINDOWS = (60, 120)   # days: "2M" and "4M" stats
 ANALYST_TABLE_DAYS = 365      # analyst actions listed in the drop-down table
-# Last page of the site: one table of analyst metrics for every stock with recent targets,
-# written as plain HTML so Google Sheets can read it with IMPORTHTML.
-RATINGS_FILE, RATINGS_TITLE = "ratings.html", "🎯Ratings"
+# Last page of the site: one table of metrics for every stock (analyst targets and the
+# 36-month high), written as plain HTML so Google Sheets can read it with IMPORTHTML.
+RATINGS_FILE, RATINGS_TITLE = "metrics.html", "🎯 Metrics"
+HIGH_MONTHS = 36   # trailing months (including the current one) for the highest monthly close
 # Display names for tabs that shouldn't just be title-cased.
 DISPLAY_NAMES = {"etf": "ETF", "ai": "AI", "vtol": "VTOL"}
 
@@ -457,7 +458,7 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ratings</title>
+<title>Metrics</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -483,7 +484,7 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
   td { text-align: right; font-variant-numeric: tabular-nums; }
   td:first-child { font-weight: 600; }
   td:nth-child(2), th:nth-child(2) { text-align: left; }
-  td:nth-child(6), th:nth-child(6) { border-left: 1px solid #3a3a3a; }
+  td:nth-child(6), th:nth-child(6), td:nth-child(9), th:nth-child(9) { border-left: 1px solid #3a3a3a; }
   tr:last-child td { border-bottom: none; }
   tbody tr:hover td { background: #161616; }
   footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
@@ -497,13 +498,13 @@ __NAV__
 <p class="note">__NOTE__</p>
 <div class="wrap">
 <table id="ratings">
-<thead><tr><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th></tr></thead>
+<thead><tr><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th><th>36M High Close</th><th>Months Since High</th></tr></thead>
 <tbody>
 __ROWS__
 </tbody>
 </table>
 </div>
-<footer>Analyst price targets from Yahoo Finance.</footer>
+<footer>Analyst price targets and prices from Yahoo Finance.</footer>
 </body>
 </html>
 """
@@ -696,6 +697,42 @@ def fetch_usdcad():
         return None
 
 
+def fetch_highs(symbols):
+    """Return {symbol: (highest monthly close, months since it, "YYYY-MM")} over the trailing
+    HIGH_MONTHS months including the current one. Monthly closes are built from daily closes
+    (split-adjusted). Symbols without data are left out."""
+    out = {}
+    if not symbols:
+        return out
+    import pandas as pd
+    import yfinance as yf
+    today = date.today()
+    now_idx = today.year * 12 + today.month - 1
+    first = now_idx - (HIGH_MONTHS - 1)
+    start = date(first // 12, first % 12 + 1, 1)
+    try:
+        df = yf.download(symbols, start=start.isoformat(), interval="1d", group_by="ticker",
+                         auto_adjust=False, progress=False, threads=True)
+    except Exception as e:
+        print(f"Yahoo price download for highs failed: {e}")
+        return out
+    for sym in symbols:
+        try:
+            close = (df[sym] if isinstance(df.columns, pd.MultiIndex) else df)["Close"].dropna()
+        except KeyError:
+            continue
+        if close.empty:
+            continue
+        monthly = {}
+        for ts, v in close.items():
+            monthly[ts.year * 12 + ts.month - 1] = float(v)   # last daily close of each month
+        best = max((i for i in monthly if i >= first), key=lambda i: monthly[i], default=None)
+        if best is None:
+            continue
+        out[sym] = (_sig(monthly[best]), now_idx - best, f"{best // 12}-{best % 12 + 1:02d}")
+    return out
+
+
 def fetch_analysts(symbols):
     """Return {symbol: {"s": [[n, median, avg] per window], "r": [[date, firm, stance, action, tp]]}}
     or None for a symbol when Yahoo couldn't be reached."""
@@ -819,6 +856,11 @@ def main():
                 r["h"] = hdata.get(r.pop("ys"), [])
     asyms = sorted({r["as"] for _, _, rows, _, _ in pages for r in rows if "as" in r})
     adata = fetch_analysts(asyms)
+    hdata_px = fetch_highs(asyms)
+    for _, _, rows, _, _ in pages:
+        for r in rows:
+            if "as" in r:
+                r["_hi"] = hdata_px.get(r["as"])
     for _, _, rows, _, _ in pages:
         for r in rows:
             if "as" in r:
@@ -857,7 +899,8 @@ def main():
                     .replace("__NAV__", nav(fname))
                     .replace("__FOOTER__", footer)
                     .replace("__HAS_CAPS__", "true" if has_caps else "false")
-                    .replace("__DATA__", json.dumps(rows, ensure_ascii=False, separators=(",", ":"))))
+                    .replace("__DATA__", json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
+                                                    ensure_ascii=False, separators=(",", ":"))))
         (out / fname).write_text(page, encoding="utf-8")
         if yahoo:
             note = f"(Yahoo; {sum(not r['d'] for r in rows)} without data)"
@@ -867,29 +910,40 @@ def main():
             note = "(no market cap)"
         print(f"{fname:20} {len(rows):3} symbols  {note}")
 
-    # Ratings page: every stock with at least one price target in the 4M window, one row per ticker.
+    # Metrics page: every stock, one row per ticker; blank cells where there's no data.
     seen, ratings = set(), []
     for _, _, rows, has_caps, _ in pages:
+        if not has_caps:
+            continue
         for r in rows:
-            a = r.get("a") if has_caps else None
-            if a and a["s"][1][0] > 0 and r["t"] not in seen:
-                seen.add(r["t"])
-                ratings.append((r["t"], r.get("flag"), a))
+            if r["t"] in seen:
+                continue
+            seen.add(r["t"])
+            a = r.get("a")
+            ratings.append((r["t"], r.get("flag"), a if a and a["s"][1][0] > 0 else None, r.get("_hi")))
     ratings.sort(key=lambda x: x[0])
     num = lambda v: "" if v is None else f"{v:.2f}"
+    px = lambda v: "" if v is None else (f"{v:.2f}" if v >= 1 else f"{v:.4f}")
     flags = {"CA": "🇨🇦", "US": "🇺🇸", "CAUS": "🇨🇦 🇺🇸"}
-    trs = "\n".join(
-        f'<tr><td>{html.escape(t)}</td><td>{flags.get(flag, "")}</td>' + "".join(
-            f"<td>{n}</td><td>{num(med)}</td><td>{num(avg)}</td>" for n, med, avg in a["s"]) + "</tr>"
-        for t, flag, a in ratings)
-    rnote = (f"{len(ratings)} stocks with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days. "
+    def cells(a, hi):
+        tp = "".join(f"<td>{n}</td><td>{num(med)}</td><td>{num(avg)}</td>" for n, med, avg in a["s"]) \
+            if a else "<td></td>" * 6
+        return tp + (f'<td title="{hi[2]}">{px(hi[0])}</td><td>{hi[1]}</td>' if hi else "<td></td><td></td>")
+    trs = "\n".join(f'<tr><td>{html.escape(t)}</td><td>{flags.get(flag, "")}</td>{cells(a, hi)}</tr>'
+                    for t, flag, a, hi in ratings)
+    n_tp = sum(1 for x in ratings if x[2])
+    rnote = (f"{len(ratings)} stocks; {n_tp} with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days. "
              f"2M and 4M cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days. "
              f"Targets for dual-listed companies are converted from USD to CAD at {fx:.4f}; "
-             f"Canada-only companies are in CAD and US companies in USD. As of {stamp}.")
+             f"Canada-only companies are in CAD and US companies in USD. "
+             f"36M High Close is the highest month-end close over the last {HIGH_MONTHS} months including this one "
+             f"(the current month uses its latest close), in the listing's currency and adjusted for splits; "
+             f"Months Since High is 0 when that high is this month. As of {stamp}.")
     (out / RATINGS_FILE).write_text(
         RATINGS_PAGE.replace("__NAV__", nav(RATINGS_FILE)).replace("__TITLE__", html.escape(RATINGS_TITLE))
                     .replace("__NOTE__", html.escape(rnote)).replace("__ROWS__", trs), encoding="utf-8")
-    print(f"{RATINGS_FILE:20} {len(ratings):3} stocks with targets")
+    print(f"{RATINGS_FILE:20} {len(ratings):3} stocks ({n_tp} with targets, "
+          f"{sum(1 for x in ratings if x[3])} with 36M highs)")
 
     links = "\n".join(f'  <li><a href="{f}">{html.escape(t)} <span>· {len(r)}</span></a></li>'
                       for f, t, r, *_ in pages)
