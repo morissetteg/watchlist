@@ -475,7 +475,8 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
   th:first-child, td:first-child { text-align: left; }
   td { text-align: right; font-variant-numeric: tabular-nums; }
   td:first-child { font-weight: 600; }
-  td:nth-child(5), th:nth-child(5) { border-left: 1px solid #3a3a3a; }
+  td:nth-child(2), th:nth-child(2) { text-align: left; }
+  td:nth-child(6), th:nth-child(6) { border-left: 1px solid #3a3a3a; }
   tr:last-child td { border-bottom: none; }
   tbody tr:hover td { background: #161616; }
   footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
@@ -489,7 +490,7 @@ __NAV__
 <p class="note">__NOTE__</p>
 <div class="wrap">
 <table id="ratings">
-<thead><tr><th>Ticker</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th></tr></thead>
+<thead><tr><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th></tr></thead>
 <tbody>
 __ROWS__
 </tbody>
@@ -866,13 +867,14 @@ def main():
             a = r.get("a") if has_caps else None
             if a and a["s"][1][0] > 0 and r["t"] not in seen:
                 seen.add(r["t"])
-                ratings.append((r["t"], a))
+                ratings.append((r["t"], r.get("flag"), a))
     ratings.sort(key=lambda x: x[0])
     num = lambda v: "" if v is None else f"{v:.2f}"
+    flags = {"CA": "🇨🇦", "US": "🇺🇸", "CAUS": "🇨🇦 🇺🇸"}
     trs = "\n".join(
-        f'<tr><td>{html.escape(t)}</td>' + "".join(
+        f'<tr><td>{html.escape(t)}</td><td>{flags.get(flag, "")}</td>' + "".join(
             f"<td>{n}</td><td>{num(med)}</td><td>{num(avg)}</td>" for n, med, avg in a["s"]) + "</tr>"
-        for t, a in ratings)
+        for t, flag, a in ratings)
     rnote = (f"{len(ratings)} stocks with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days. "
              f"2M and 4M cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days. "
              f"Targets for dual-listed companies are converted from USD to CAD at {fx:.4f}; "
