@@ -52,6 +52,14 @@ TV_TO_YAHOO_SUFFIX = {"TSX": ".TO", "TSXV": ".V", "NEO": ".NE", "CSE": ".CN"}
 # Stock tabs (tabs with market caps) get an analyst price-target box under each chart.
 ANALYST_WINDOWS = (60, 120)   # days: "2M" and "4M" stats
 ANALYST_TABLE_DAYS = 365      # analyst actions listed in the drop-down table
+# Megacaps and Largecaps pages come from companiesmarketcap.com's ranking (US dollars),
+# not from those sheet tabs: US and Canadian companies only, by market-cap band.
+BIGCAPS_CSV = "https://companiesmarketcap.com/?download=csv"
+BIGCAP_TABS = {"megacaps": (1.5e12, None), "largecaps": (5e11, 1.5e12)}   # [min, max) in USD
+BIGCAP_COUNTRIES = {"United States", "Canada"}
+YAHOO_EXCHANGES = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NASDAQ": "NASDAQ",
+                   "NYQ": "NYSE", "NYSE": "NYSE", "ASE": "AMEX", "PCX": "AMEX", "BTS": "BATS",
+                   "TOR": "TSX", "VAN": "TSXV", "NEO": "NEO", "CNQ": "CSE"}
 # Last page of the site: one table of metrics for every stock (analyst targets and the
 # 36-month high), written as plain HTML so Google Sheets can read it with IMPORTHTML.
 RATINGS_FILE, RATINGS_TITLE = "metrics.html", "🎯 Metrics"
@@ -77,14 +85,42 @@ PAGE = r"""<!DOCTYPE html>
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
-  nav.sectors { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px 24px 0; }
-  nav.sectors a { padding: 6px 12px; border: 1px solid var(--rule); border-radius: 6px;
-                  background: var(--card); color: var(--ink); text-decoration: none; font-size: 0.9rem; }
-  nav.sectors a:hover { border-color: var(--accent); }
-  nav.sectors a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  /* Top menu: centered "Watchlists" dropdown on desktop, burger menu on mobile */
+  nav.topnav { position: relative; z-index: 20; display: flex; justify-content: center; padding: 16px 24px 0; }
+  .navbtn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.95rem;
+            padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
+            background: var(--card); color: var(--ink); }
+  .navbtn:hover, .navbtn[aria-expanded="true"] { border-color: var(--accent); }
+  .navbtn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
+                stroke-linecap: round; stroke-linejoin: round; }
+  .navbtn .chev { transition: transform 0.15s; }
+  .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .navbtn .burger { display: none; }
+  .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+              width: min(880px, calc(100vw - 48px)); padding: 10px; display: grid; gap: 6px;
+              grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+              background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
+              box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
+  .navpanel[hidden] { display: none; }
+  .navpanel a { padding: 7px 12px; border: 1px solid var(--rule); border-radius: 6px; background: #000;
+                color: var(--ink); text-decoration: none; font-size: 0.9rem; white-space: nowrap; }
+  .navpanel a:hover { border-color: var(--accent); }
+  .navpanel a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  @media (max-width: 700px) {
+    nav.topnav { justify-content: flex-start; }
+    .navbtn { padding: 8px 10px; }
+    .navbtn .burger { display: block; width: 20px; height: 20px; }
+    .navbtn .label, .navbtn .chev { display: none; }
+    .navpanel { left: 24px; right: 24px; transform: none; width: auto; grid-template-columns: 1fr 1fr; }
+  }
   header.page { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
                 gap: 12px; padding: 24px 24px 4px; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+  .refresh { justify-self: end; text-align: right; font-size: 0.85rem; color: var(--ink); line-height: 1.5; }
+  .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
+                  margin-right: 6px; vertical-align: 1px; }
+  .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; }
+  @media (max-width: 600px) { .refresh { justify-self: center; text-align: center; } }
   .tf { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
   .tf button { font: inherit; font-size: 0.95rem; padding: 6px 16px; border: 0; cursor: pointer;
                background: var(--card); color: var(--ink); }
@@ -167,9 +203,25 @@ PAGE = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<nav class="sectors">
+<nav class="topnav">
+  <button type="button" class="navbtn" aria-expanded="false" aria-controls="navpanel" aria-label="Watchlists">
+    <svg class="burger" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+    <span class="label">Watchlists</span>
+    <svg class="chev" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>
+  </button>
+  <div class="navpanel" id="navpanel" hidden>
 __NAV__
+  </div>
 </nav>
+<script>
+  (() => {
+    const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
+    const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
+    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
+    document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
+  })();
+</script>
 <header class="page">
   <h1>__TITLE__</h1>
   <div class="tf" role="group" aria-label="Chart resolution">
@@ -177,7 +229,7 @@ __NAV__
     <button type="button" data-tf="1W" aria-pressed="false">1W</button>
     <button type="button" data-tf="1M" aria-pressed="false">1M</button>
   </div>
-  <span></span>
+  <div class="refresh">__REFRESHED__</div>
 </header>
 <main class="grid" id="grid"></main>
 <footer>__FOOTER__</footer>
@@ -198,6 +250,7 @@ TV_SCRIPT = r"""<script>
   const fmtCap = s => {
     if (s.cap == null) return "n/a";
     const v = s.cap / 1e9, cur = s.cur === "CAD" ? "C$" : "US$";
+    if (v >= 1000) return cur + (v / 1000).toFixed(2) + "T";
     return v >= 1 ? cur + v.toFixed(1) + "B" : cur + Math.round(v * 1000) + "M";
   };
   const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -467,13 +520,39 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
-  nav.sectors { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px 24px 0; }
-  nav.sectors a { padding: 6px 12px; border: 1px solid var(--rule); border-radius: 6px;
-                  background: var(--card); color: var(--ink); text-decoration: none; font-size: 0.9rem; }
-  nav.sectors a:hover { border-color: var(--accent); }
-  nav.sectors a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-  header.page { padding: 24px 24px 4px; }
+  /* Top menu: centered "Watchlists" dropdown on desktop, burger menu on mobile */
+  nav.topnav { position: relative; z-index: 20; display: flex; justify-content: center; padding: 16px 24px 0; }
+  .navbtn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.95rem;
+            padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
+            background: var(--card); color: var(--ink); }
+  .navbtn:hover, .navbtn[aria-expanded="true"] { border-color: var(--accent); }
+  .navbtn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
+                stroke-linecap: round; stroke-linejoin: round; }
+  .navbtn .chev { transition: transform 0.15s; }
+  .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .navbtn .burger { display: none; }
+  .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+              width: min(880px, calc(100vw - 48px)); padding: 10px; display: grid; gap: 6px;
+              grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+              background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
+              box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
+  .navpanel[hidden] { display: none; }
+  .navpanel a { padding: 7px 12px; border: 1px solid var(--rule); border-radius: 6px; background: #000;
+                color: var(--ink); text-decoration: none; font-size: 0.9rem; white-space: nowrap; }
+  .navpanel a:hover { border-color: var(--accent); }
+  .navpanel a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  @media (max-width: 700px) {
+    nav.topnav { justify-content: flex-start; }
+    .navbtn { padding: 8px 10px; }
+    .navbtn .burger { display: block; width: 20px; height: 20px; }
+    .navbtn .label, .navbtn .chev { display: none; }
+    .navpanel { left: 24px; right: 24px; transform: none; width: auto; grid-template-columns: 1fr 1fr; }
+  }
+  header.page { padding: 24px 24px 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+  .refresh { font-size: 0.85rem; }
+  .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
+                  margin-right: 6px; vertical-align: 1px; }
   .note { color: var(--muted); font-size: 0.85rem; margin: 6px 24px 12px; }
   .wrap { padding: 0 24px 24px; overflow-x: auto; }
   table { border-collapse: collapse; background: var(--card); border: 1px solid var(--rule);
@@ -491,10 +570,26 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<nav class="sectors">
+<nav class="topnav">
+  <button type="button" class="navbtn" aria-expanded="false" aria-controls="navpanel" aria-label="Watchlists">
+    <svg class="burger" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+    <span class="label">Watchlists</span>
+    <svg class="chev" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>
+  </button>
+  <div class="navpanel" id="navpanel" hidden>
 __NAV__
+  </div>
 </nav>
-<header class="page"><h1>__TITLE__</h1></header>
+<script>
+  (() => {
+    const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
+    const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
+    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
+    document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
+  })();
+</script>
+<header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__</div></header>
 <p class="note">__NOTE__</p>
 <div class="wrap">
 <table id="ratings">
@@ -526,6 +621,7 @@ INDEX = """<!DOCTYPE html>
   span { color: #8c8c8c; }
 </style></head><body>
 <h1>Watchlists</h1>
+<p style="margin:-8px 0 16px;font-size:0.85rem"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#089981;margin-right:6px;vertical-align:1px"></span>Refreshed __STAMP__</p>
 <ul>
 __LINKS__
 </ul>
@@ -684,6 +780,48 @@ def read_tab(ws):
     return rows
 
 
+def fetch_bigcaps(cache_dir, stamp):
+    """Download companiesmarketcap's CSV and keep US/Canadian companies at or above the
+    smallest band. On success the list is saved to cache_dir/bigcaps.json; on any failure the
+    last saved list is returned unchanged. Returns (rows, fetched_stamp, fresh) or (None, None, False)."""
+    import csv
+    cache = Path(cache_dir) / "bigcaps.json"
+    try:
+        req = urllib.request.Request(BIGCAPS_CSV, headers={"User-Agent": "Mozilla/5.0 (watchlist-pages)"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            text = r.read().decode("utf-8-sig")
+        floor = min(lo for lo, _ in BIGCAP_TABS.values())
+        rows = []
+        for rec in csv.DictReader(io.StringIO(text)):
+            rec = {k.strip().lower(): (v or "").strip() for k, v in rec.items() if k}
+            cap = float(rec.get("marketcap") or 0)
+            if rec.get("country") in BIGCAP_COUNTRIES and cap >= floor and rec.get("symbol"):
+                rows.append({"name": rec.get("name", ""), "ys": rec["symbol"], "cap": cap,
+                             "country": rec["country"]})
+        if not rows:
+            raise ValueError("no qualifying companies found in the CSV")
+        # exchange for the TradingView symbol (the CSV has none)
+        import yfinance as yf
+        for row in rows:
+            tk = row["ys"].split(".")[0].replace("-", ".")
+            ex = None
+            try:
+                ex = YAHOO_EXCHANGES.get(str(yf.Ticker(row["ys"]).fast_info["exchange"]).upper())
+            except Exception:
+                pass
+            row["tv"] = f"{ex}:{tk}" if ex else tk
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"fetched": stamp, "rows": rows}), encoding="utf-8")
+        return rows, stamp, True
+    except Exception as e:
+        print(f"companiesmarketcap fetch failed, keeping the last list: {e}")
+        try:
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            return saved["rows"], saved["fetched"], False
+        except Exception:
+            return None, None, False
+
+
 def fetch_usdcad():
     """Latest USD/CAD close from Yahoo (CAD=X), or None if unavailable."""
     try:
@@ -786,6 +924,7 @@ def main():
     ap.add_argument("--source", default=SHEET_XLSX)
     ap.add_argument("--out", default="watchlist-pages")
     ap.add_argument("--usdcad", type=float, default=1.38, help="FX rate used only for sorting")
+    ap.add_argument("--cache-dir", default="cache", help="where the last good big-cap list is kept")
     args = ap.parse_args()
 
     wb = load(args.source)
@@ -798,8 +937,21 @@ def main():
     fx_live = fx is not None
     fx = fx or args.usdcad
     print(f"USD/CAD: {fx:.4f} ({'live from Yahoo' if fx_live else 'fallback'})")
+    list_notes = {}   # page file -> extra line under "Refreshed" (e.g. when its list was last updated)
+    big_stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
+    big, big_fetched, big_fresh = fetch_bigcaps(args.cache_dir, big_stamp)
+    print(f"companiesmarketcap: {'fresh' if big_fresh else ('cached from ' + str(big_fetched)) if big else 'unavailable'}")
     for ws in wb:
-        raw = read_tab(ws)
+        band = BIGCAP_TABS.get(ws.title.strip().lower())
+        if band and big:
+            lo, hi = band
+            raw = [{"t": b["ys"].split(".")[0], "name": b["name"], "tv": b["tv"], "gf": "", "ys": b["ys"],
+                    "cap": b["cap"], "pct": None, "dual": None}
+                   for b in big if b["cap"] >= lo and (hi is None or b["cap"] < hi)]
+            list_notes[f"{ws.title}.html"] = (f"List from companiesmarketcap.com, updated {big_fetched}"
+                                              + ("" if big_fresh else " (latest update failed)"))
+        else:
+            raw = read_tab(ws)
         if not raw:
             continue
         yahoo = not any(r["tv"] for r in raw)
@@ -881,6 +1033,11 @@ def main():
             items.append(f'<a href="{f}"{cur}>{html.escape(t)}</a>')
         return "\n".join(items)
 
+    def refreshed_html(fname):
+        line = f'<span class="dot"></span>Refreshed {stamp}'
+        sub = list_notes.get(fname)
+        return line + (f'<span class="sub">{html.escape(sub)}</span>' if sub else "")
+
     for fname, title, rows, has_caps, yahoo in pages:
         footer = "Charts are live from TradingView."
         if yahoo:
@@ -888,6 +1045,13 @@ def main():
                       "Charts by TradingView Lightweight Charts.")
         elif any("h" in r for r in rows):
             footer += f" Top holdings from Yahoo Finance as of {stamp}."
+        elif has_caps and fname in list_notes:
+            lo, hi = BIGCAP_TABS[fname[:-5].strip().lower()]
+            band = f"US${lo / 1e12:g}T and up" if hi is None else f"US${lo / 1e9:g}B to under US${hi / 1e12:g}T"
+            footer += (f" Companies and market caps (US dollars) from companiesmarketcap.com: US and Canadian"
+                       f" companies with a market cap of {band}. Analyst price targets from Yahoo Finance"
+                       f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
+                       f" {ANALYST_WINDOWS[1]} days.")
         elif has_caps:
             footer += (f" Market caps from Google Finance as of {asof}, in each listing’s currency;"
                        f" sorted using USD/CAD {fx:.4f}. Analyst price targets from Yahoo Finance"
@@ -898,6 +1062,7 @@ def main():
                     .replace("__TITLE__", html.escape(title))
                     .replace("__NAV__", nav(fname))
                     .replace("__FOOTER__", footer)
+                    .replace("__REFRESHED__", refreshed_html(fname))
                     .replace("__HAS_CAPS__", "true" if has_caps else "false")
                     .replace("__DATA__", json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
                                                     ensure_ascii=False, separators=(",", ":"))))
@@ -941,14 +1106,14 @@ def main():
              f"Months Since High is 0 when that high is this month. As of {stamp}.")
     (out / RATINGS_FILE).write_text(
         RATINGS_PAGE.replace("__NAV__", nav(RATINGS_FILE)).replace("__TITLE__", html.escape(RATINGS_TITLE))
-                    .replace("__NOTE__", html.escape(rnote)).replace("__ROWS__", trs), encoding="utf-8")
+                    .replace("__NOTE__", html.escape(rnote)).replace("__STAMP__", stamp).replace("__ROWS__", trs), encoding="utf-8")
     print(f"{RATINGS_FILE:20} {len(ratings):3} stocks ({n_tp} with targets, "
           f"{sum(1 for x in ratings if x[3])} with 36M highs)")
 
     links = "\n".join(f'  <li><a href="{f}">{html.escape(t)} <span>· {len(r)}</span></a></li>'
                       for f, t, r, *_ in pages)
     links += f'\n  <li><a href="{RATINGS_FILE}">{html.escape(RATINGS_TITLE)} <span>· {len(ratings)}</span></a></li>'
-    (out / "index.html").write_text(INDEX.replace("__LINKS__", links), encoding="utf-8")
+    (out / "index.html").write_text(INDEX.replace("__LINKS__", links).replace("__STAMP__", stamp), encoding="utf-8")
     print(f"\nWrote {len(pages)} pages + index.html to {out.resolve()}")
 
 
