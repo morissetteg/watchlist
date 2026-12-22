@@ -26,10 +26,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Last good companiesmarketcap list, reused if this run's download fails.
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: bigcaps-${{ github.run_id }}
+          restore-keys: bigcaps-
+
       - name: Build pages from the Google Sheet
         run: |
           pip install openpyxl yfinance
-          python build_pages.py --out site
+          python build_pages.py --out site --cache-dir cache
+
+      - uses: actions/cache/save@v4
+        if: hashFiles('cache/bigcaps.json') != ''
+        with:
+          path: cache
+          key: bigcaps-${{ github.run_id }}
 
       - uses: actions/configure-pages@v5
 
