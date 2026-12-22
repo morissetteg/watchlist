@@ -33,7 +33,7 @@ CAD_PREFIXES = {"TSE", "CVE", "NEO", "CNSX"}  # GoogleFinance prefixes quoted in
 COLUMNS = {
     "t": "ticker", "name": "name", "tv": "trading_view_symbol", "gf": "google_finance_symbol",
     "ys": "yahoo_finance_symbol", "cap": "market_cap", "pct": "boolean_percentage",
-    "dual": "boolean_dual_listed",
+    "dual": "boolean_dual_listed", "cm": "comment", "cmd": "comment_date",
 }
 CA_TV_PREFIXES = {"TSX", "TSXV", "NEO", "CSE"}     # TradingView prefixes of Canadian listings
 # Analyst targets from Yahoo are in USD for dual-listed companies (copied from the US listing),
@@ -171,6 +171,11 @@ PAGE = r"""<!DOCTYPE html>
   .holdings td.nm { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0; }
   .holdings td.w { width: 4.5em; text-align: right; font-variant-numeric: tabular-nums; }
   .holdings .none { color: var(--muted); }
+  .stitle { margin: 0 0 8px; font-size: 0.95rem; font-weight: 600; color: var(--ink); }
+  .comments { border-top: 1px solid var(--rule); padding: 12px 16px; }
+  .comments p { margin: 0; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+                font-size: 1.02rem; line-height: 1.55; color: var(--ink); white-space: pre-line; }
+  .comments .cdate { color: var(--muted); white-space: nowrap; }
   .analyst { border-top: 1px solid var(--rule); padding: 12px 16px; }
   .anote { color: var(--muted); font-size: 0.8rem; margin: 0 0 6px; }
 
@@ -255,6 +260,12 @@ TV_SCRIPT = r"""<script>
   };
   const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
+  function commentHtml(s) {
+    if (!s.cm || !s.cmd) return "";
+    return `<div class="comments"><div class="stitle">Comments</div>` +
+           `<p>${esc(s.cm)} <span class="cdate">(${esc(s.cmd)})</span></p></div>`;
+  }
+
   function holdingsHtml(s) {
     if (!s.h || !s.h.length)
       return `<div class="holdings"><h3>Top holdings</h3><span class="none">Not available on Yahoo Finance</span></div>`;
@@ -275,14 +286,14 @@ TV_SCRIPT = r"""<script>
   function analystHtml(s) {
     const a = s.a;
     if (!a || !a.r || !a.r.length)
-      return `<div class="analyst"><div class="abox empty">No analyst data on Yahoo Finance</div></div>`;
+      return `<div class="analyst"><div class="stitle">Analyst Ratings</div><div class="abox empty">No analyst data on Yahoo Finance</div></div>`;
     const vals = a.s.flatMap(([n, med, avg]) => [String(n), n ? tp(med) : "—", n ? tp(avg) : "—"]);
     const cells = LABELS.map((l, i) => `<div class="m"><span>${l}</span><b>${vals[i]}</b></div>`).join("");
     const rows = a.r.map(([d, firm, stance, action, t]) =>
       `<tr><td>${esc(d)}</td><td class="firm">${esc(firm)}</td><td>${esc(stance)}</td>` +
       `<td class="num">${t == null ? "—" : t.toFixed(2)}</td></tr>`).join("");
     const note = a.fx ? `<div class="anote">* Prices converted from USD to CAD at ${a.fx.toFixed(4)}</div>` : "";
-    return `<div class="analyst">${note}
+    return `<div class="analyst"><div class="stitle">Analyst Ratings</div>${note}
       <div class="arow"><div class="abox">${cells}</div>
         <button type="button" class="atoggle" aria-expanded="false" data-what="analyst actions" title="Show analyst actions"
                 aria-label="Show analyst actions"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
@@ -311,6 +322,7 @@ TV_SCRIPT = r"""<script>
         ${HAS_CAPS ? `<span class="cap">Mkt cap ≈ ${fmtCap(s)}</span>` : ""}
       </div>
       <div class="chart"><div class="tradingview-widget-container"></div></div>
+      ${commentHtml(s)}
       ${s.h === undefined ? "" : holdingsHtml(s)}
       ${s.a === undefined ? "" : analystHtml(s)}`;
     grid.appendChild(card);
@@ -386,7 +398,8 @@ LW_SCRIPT = r"""<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lig
         <span class="name" title="${esc(s.name)}">${esc(s.name)}</span>
         <span class="cap">${last}</span>
       </div>
-      <div class="chart"></div>`;
+      <div class="chart"></div>
+      ${s.cm && s.cmd ? `<div class="comments"><div class="stitle">Comments</div><p>${esc(s.cm)} <span class="cdate">(${esc(s.cmd)})</span></p></div>` : ""}`;
     grid.appendChild(card);
     const box = card.querySelector(".chart");
     if (!d.length && !(s.w || []).length) {
@@ -744,6 +757,17 @@ def fetch_holdings(symbols):
     return out
 
 
+def comment_of(r):
+    """(comment, formatted date) when the row has both, else None."""
+    text, when = r.get("cm"), r.get("cmd")
+    text = str(text).strip() if text not in (None, "") else ""
+    if not text or when in (None, ""):
+        return None
+    if isinstance(when, (datetime, date)):
+        when = f"{when:%b} {when.day}, {when.year}"
+    return text, str(when).strip()
+
+
 def ex_of(symbol):
     return str(symbol).split(":")[0].strip().upper()
 
@@ -945,9 +969,20 @@ def main():
         band = BIGCAP_TABS.get(ws.title.strip().lower())
         if band and big:
             lo, hi = band
-            raw = [{"t": b["ys"].split(".")[0], "name": b["name"], "tv": b["tv"], "gf": "", "ys": b["ys"],
-                    "cap": b["cap"], "pct": None, "dual": None}
-                   for b in big if b["cap"] >= lo and (hi is None or b["cap"] < hi)]
+            sheet_rows = read_tab(ws) or []
+            notes = {}
+            for sr in sheet_rows:
+                for key in (sr["t"], sr["ys"], sr["tv"].split(":")[-1]):
+                    if key:
+                        notes.setdefault(key.upper(), (sr.get("cm"), sr.get("cmd")))
+            raw = []
+            for b in big:
+                if b["cap"] >= lo and (hi is None or b["cap"] < hi):
+                    t = b["ys"].split(".")[0]
+                    cm, cmd = next((notes[k] for k in (t.upper(), b["ys"].upper(), b["tv"].split(":")[-1].upper())
+                                    if k in notes), (None, None))
+                    raw.append({"t": t, "name": b["name"], "tv": b["tv"], "gf": "", "ys": b["ys"],
+                                "cap": b["cap"], "pct": None, "dual": None, "cm": cm, "cmd": cmd})
             list_notes[f"{ws.title}.html"] = (f"List from companiesmarketcap.com, updated {big_fetched}"
                                               + ("" if big_fresh else " (latest update failed)"))
         else:
@@ -963,11 +998,15 @@ def main():
                 if r["ys"]:
                     rows.append({"t": r["t"] or r["ys"], "name": r["name"], "y": r["ys"],
                                  "pct": _truthy(r["pct"])})
+                    if comment_of(r):
+                        rows[-1]["cm"], rows[-1]["cmd"] = comment_of(r)
                 continue
             if not r["tv"]:
                 continue  # a TradingView tab: rows without a TradingView symbol are skipped
             tv = r["tv"]
             row = {"t": r["t"] or tv.split(":")[-1], "name": r["name"], "tv": tv}
+            if comment_of(r):
+                row["cm"], row["cmd"] = comment_of(r)
             if holdings:
                 ex, _, tk = tv.partition(":")
                 row["ys"] = r["ys"] or tk + TV_TO_YAHOO_SUFFIX.get(ex, "")
