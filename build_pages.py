@@ -82,12 +82,18 @@ NAV_CSS = """  /* Top menu: centered "Watchlists" dropdown on desktop, burger me
   .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .navbtn .burger { display: none; }
   .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-              width: min(620px, calc(100vw - 48px)); padding: 6px 0; columns: 3; column-gap: 0;
+              width: min(260px, calc(100vw - 48px)); padding: 6px 0;
+              max-height: calc(10 * 36px + 12px); overflow-y: auto; overscroll-behavior: contain;
               background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
               box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
   .navpanel[hidden] { display: none; }
-  .navpanel a { display: block; padding: 7px 18px; color: var(--ink); text-decoration: none;
-                font-size: 0.92rem; white-space: nowrap; break-inside: avoid; }
+  .navpanel::-webkit-scrollbar { width: 10px; }
+  .navpanel::-webkit-scrollbar-track { background: transparent; }
+  .navpanel::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 5px; border: 2px solid var(--card); }
+  .navpanel::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
+  @supports not selector(::-webkit-scrollbar) { .navpanel { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; } }
+  .navpanel a { display: block; height: 36px; padding: 0 18px; line-height: 36px; color: var(--ink);
+                text-decoration: none; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .navpanel a:hover { background: #1a1a1a; }
   .navpanel a[aria-current="page"] { font-weight: 600; background: #161616; box-shadow: inset 2px 0 0 var(--accent); }
   @media (max-width: 700px) {
@@ -95,7 +101,7 @@ NAV_CSS = """  /* Top menu: centered "Watchlists" dropdown on desktop, burger me
     .navbtn { padding: 8px 10px; }
     .navbtn .burger { display: block; width: 20px; height: 20px; }
     .navbtn .label, .navbtn .chev { display: none; }
-    .navpanel { left: 24px; right: 24px; transform: none; width: auto; columns: 2; }
+    .navpanel { left: 24px; transform: none; width: min(300px, calc(100vw - 48px)); }
   }
 """
 
@@ -113,7 +119,11 @@ __NAV__
   (() => {
     const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
     const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
-    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      set(panel.hidden);
+      if (!panel.hidden) panel.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+    });
     document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
     document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
   })();
@@ -144,6 +154,9 @@ __NAV_CSS__
   .refresh { justify-self: end; text-align: right; font-size: 0.85rem; color: var(--ink); line-height: 1.5; }
   .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
                   margin-right: 6px; vertical-align: 1px; }
+  .pnotes { padding: 6px 24px 0; max-width: 1100px; color: var(--muted); font-size: 0.85rem; line-height: 1.5; }
+  .pnotes span { display: block; }
+  .pnotes b { color: var(--ink); font-weight: 600; }
   .refresh { max-width: 520px; }
   .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.45; margin-top: 3px; }
   @media (max-width: 600px) { .refresh { justify-self: center; text-align: center; } }
@@ -244,6 +257,7 @@ __NAV_BLOCK__
   </div>
   <div class="refresh">__REFRESHED__</div>
 </header>
+<div class="pnotes">__PNOTES__</div>
 <main class="grid" id="grid"></main>
 __SCRIPT__</body>
 </html>
@@ -582,7 +596,7 @@ __NAV_CSS__
 </head>
 <body>
 __NAV_BLOCK__
-<header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__<span class="sub">Analyst price targets and prices from Yahoo Finance.</span></div></header>
+<header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__</div></header>
 <ul class="notes">
 __NOTE__
 </ul>
@@ -1107,16 +1121,27 @@ def main():
     stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
 
     def nav(current):
-        items = ['<a href="index.html"' + (' aria-current="page"' if current == "index.html" else "") + '>Home</a>']
+        items = []
         for f, t in [(p[0], p[1]) for p in pages] + [(RATINGS_FILE, RATINGS_TITLE)]:
             cur = ' aria-current="page"' if f == current else ""
             items.append(f'<a href="{f}"{cur}>{html.escape(t)}</a>')
         return "\n".join(items)
 
-    def refreshed_html(fname, notes=""):
-        line = f'<span class="dot"></span>Refreshed {stamp}'
-        subs = [x for x in (list_notes.get(fname), notes.strip()) if x]
-        return line + "".join(f'<span class="sub">{html.escape(x)}</span>' for x in subs)
+    def refreshed_html(fname):
+        return f'<span class="dot"></span>Refreshed {stamp}'
+
+    def usd_words(v):
+        return f"US${v / 1e12:g} trillion" if v >= 1e12 else f"US${v / 1e9:g} billion"
+
+    def notes_html(fname, footer):
+        lines = []
+        band = BIGCAP_TABS.get(fname[:-5].strip().lower()) if fname in list_notes else None
+        if band:
+            lo, hi = band
+            rng = f"{usd_words(lo)} and up" if hi is None else f"{usd_words(lo)} to under {usd_words(hi)}"
+            lines.append(f"<b>Threshold:</b> market cap of {html.escape(rng)}. US and Canadian companies only.")
+        lines += [html.escape(x) for x in (list_notes.get(fname), footer.strip()) if x]
+        return "".join(f"<span>{x}</span>" for x in lines)
 
     for fname, title, rows, has_caps, yahoo in pages:
         footer = "Charts are live from TradingView."
@@ -1126,10 +1151,8 @@ def main():
         elif any("h" in r for r in rows):
             footer += f" Top holdings from Yahoo Finance as of {stamp}."
         elif has_caps and fname in list_notes:
-            lo, hi = BIGCAP_TABS[fname[:-5].strip().lower()]
-            band = f"US${lo / 1e12:g}T and up" if hi is None else f"US${lo / 1e9:g}B to under US${hi / 1e12:g}T"
-            footer += (f" Companies and market caps (US dollars) from companiesmarketcap.com: US and Canadian"
-                       f" companies with a market cap of {band}. Analyst price targets from Yahoo Finance"
+            footer += (f" Companies and market caps (US dollars) from companiesmarketcap.com."
+                       f" Analyst price targets from Yahoo Finance"
                        f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
                        f" {ANALYST_WINDOWS[1]} days.")
         elif has_caps:
@@ -1141,7 +1164,8 @@ def main():
                     .replace("__VISIBLE_DAYS__", json.dumps(VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
                     .replace("__NAV__", nav(fname))
-                    .replace("__REFRESHED__", refreshed_html(fname, footer))
+                    .replace("__REFRESHED__", refreshed_html(fname))
+                    .replace("__PNOTES__", notes_html(fname, footer))
                     .replace("__HAS_CAPS__", "true" if has_caps else "false")
                     .replace("__DATA__", json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
                                                     ensure_ascii=False, separators=(",", ":"))))
@@ -1205,6 +1229,7 @@ def main():
                     for key, t, flag, a, hi in ratings)
     n_tp = sum(1 for x in ratings if x[3])
     bullets = [
+        "Analyst price targets and prices from Yahoo Finance.",
         f"<b>{len(ratings)}</b> stocks, <b>{n_tp}</b> of them with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days.",
         f"<b>2M</b> and <b>4M</b> cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days.",
         f"Analyst targets for dual-listed companies are converted from USD to CAD at {fx:.4f}. "
@@ -1229,7 +1254,10 @@ def main():
     links = "\n".join(f'  <li><a href="{f}">{html.escape(t)} <span>· {len(r)}</span></a></li>'
                       for f, t, r, *_ in pages)
     links += f'\n  <li><a href="{RATINGS_FILE}">{html.escape(RATINGS_TITLE)} <span>· {len(ratings)}</span></a></li>'
-    (out / "index.html").write_text(INDEX.replace("__NAV__", nav("index.html")), encoding="utf-8")
+    # Landing page: index.html is a copy of the Indices page (or the first page if there's none).
+    landing = next((f for f, t, *_ in pages if f[:-5].strip().lower() == "indices"), pages[0][0] if pages else None)
+    if landing:
+        (out / "index.html").write_text((out / landing).read_text(encoding="utf-8"), encoding="utf-8")
     print(f"\nWrote {len(pages)} pages + index.html to {out.resolve()}")
 
 
