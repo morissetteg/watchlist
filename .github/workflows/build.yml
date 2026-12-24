@@ -39,7 +39,7 @@ jobs:
           python build_pages.py --out site --cache-dir cache
 
       - uses: actions/cache/save@v4
-        if: hashFiles('cache/bigcaps.json') != ''
+        if: hashFiles('cache/*.json') != ''
         with:
           path: cache
           key: bigcaps-${{ github.run_id }}
