@@ -1051,8 +1051,9 @@ def main():
                                     if k in notes), (None, None))
                     raw.append({"t": t, "name": b["name"], "tv": b["tv"], "gf": "", "ys": b["ys"],
                                 "cap": b["cap"], "pct": None, "dual": None, "cm": cm, "cmd": cmd})
-            list_notes[f"{ws.title}.html"] = (f"List from companiesmarketcap.com, updated {big_fetched}"
-                                              + ("" if big_fresh else " (latest update failed)"))
+            # Only shown when the list is stale: the "Refreshed" time at the top right covers fresh data.
+            list_notes[f"{ws.title}.html"] = (None if big_fresh else
+                f"Latest list update failed; showing companiesmarketcap.com data from {big_fetched}.")
         else:
             raw = read_tab(ws)
         if not raw:
@@ -1159,29 +1160,31 @@ def main():
         return f'<span class="dot"></span>Refreshed {stamp}'
 
     def usd_words(v):
-        return f"US${v / 1e12:g} trillion" if v >= 1e12 else f"US${v / 1e9:g} billion"
+        return f"US${v / 1e12:g} T" if v >= 1e12 else f"US${v / 1e9:g} B"
 
     def notes_html(fname, footer):
-        lines = []
+        # Sources only; the refresh date/time lives in the top-right corner.
+        lines = [html.escape(x) for x in footer]
         band = BIGCAP_TABS.get(fname[:-5].strip().lower()) if fname in list_notes else None
         if band:
             lo, hi = band
-            rng = f"{usd_words(lo)} and up" if hi is None else f"{usd_words(lo)} to under {usd_words(hi)}"
-            lines.append(f"<b>Threshold:</b> market cap of {html.escape(rng)}. US and Canadian companies only.")
-        lines += [html.escape(x) for x in [list_notes.get(fname), *footer] if x]
+            rng = f"≥ {usd_words(lo)}" if hi is None else f"between {usd_words(lo)} and {usd_words(hi)}"
+            lines = [html.escape("Company market caps (in US dollars) from companiesmarketcap.com"),
+                     "US and Canadian companies only.",
+                     html.escape(f"Applied threshold: market cap {rng}")]
+            if list_notes.get(fname):
+                lines.append(html.escape(list_notes[fname]))
         return "".join(f"<span>{x}</span>" for x in lines)
 
     for fname, title, rows, has_caps, yahoo in pages:
         footer = ["Charts are live from TradingView."]   # each item is shown on its own line
         if yahoo:
-            footer = [f"Prices from Yahoo Finance as of {stamp}, refreshed hourly. "
+            footer = ["Prices from Yahoo Finance, refreshed hourly.",
                       "Charts by TradingView Lightweight Charts."]
         elif any("h" in r for r in rows):
-            footer.append(f"Top holdings from Yahoo Finance as of {stamp}.")
-        elif has_caps and fname in list_notes:
-            footer.append("Companies and market caps (US dollars) from companiesmarketcap.com.")
+            footer.append("Top holdings from Yahoo Finance.")
         elif has_caps:
-            footer.append(f"Market caps from Google Finance as of {asof}, in each listing’s currency;"
+            footer.append(f"Market caps from Google Finance, in each listing’s currency;"
                           f" sorted using USD/CAD {fx:.4f}.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
                     .replace("__VISIBLE_DAYS__", json.dumps(VISIBLE_DAYS))
