@@ -1028,6 +1028,11 @@ def main():
     big_stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET").replace(" ", "\u00a0")   # non-breaking spaces: dates never split across lines
     big, big_fetched, big_fresh = fetch_bigcaps(args.cache_dir, big_stamp)
     print(f"companiesmarketcap: {'fresh' if big_fresh else ('cached from ' + str(big_fetched)) if big else 'unavailable'}")
+    cap_file = Path(args.cache_dir) / "caps.json"
+    try:
+        cap_cache = json.loads(cap_file.read_text())
+    except Exception:
+        cap_cache = {}
     for ws in wb:
         band = BIGCAP_TABS.get(ws.title.strip().lower())
         if band and big:
@@ -1053,7 +1058,10 @@ def main():
         if not raw:
             continue
         yahoo = not any(r["tv"] for r in raw)
-        has_caps = not yahoo and any(isinstance(r["cap"], (int, float)) and r["cap"] > 0 for r in raw)
+        # Stock tab: numeric market caps OR a filled boolean_dual_listed column. The second test keeps
+        # sector pages intact when the published sheet's GOOGLEFINANCE formulas return errors/"Loading...".
+        has_caps = not yahoo and (any(isinstance(r["cap"], (int, float)) and r["cap"] > 0 for r in raw)
+                                  or any(r.get("dual") not in (None, "") for r in raw))
         holdings = ws.title.strip().lower() in HOLDINGS_TABS
         rows = []
         for r in raw:
@@ -1083,6 +1091,10 @@ def main():
                 ex, _, tk = tv.partition(":")
                 row["as"] = r["ys"] or tk.replace(".", "-") + TV_TO_YAHOO_SUFFIX.get(ex, "")
                 cap = r["cap"]
+                if isinstance(cap, (int, float)) and cap > 0:
+                    cap_cache[tv] = cap          # remember the last good value
+                else:
+                    cap = cap_cache.get(tv)      # sheet returned an error: reuse the last good value
                 row["cur"] = "CAD" if r["gf"].split(":")[0] in CAD_PREFIXES else "USD"
                 row["cap"] = cap if isinstance(cap, (int, float)) and cap > 0 else None
             rows.append(row)
@@ -1097,6 +1109,12 @@ def main():
             rows.sort(key=usd, reverse=True)
         title = DISPLAY_NAMES.get(ws.title.strip().lower(), ws.title.replace("_", " ").title())
         pages.append((f"{ws.title}.html", title, rows, has_caps, yahoo))
+
+    try:
+        cap_file.parent.mkdir(parents=True, exist_ok=True)
+        cap_file.write_text(json.dumps(cap_cache))
+    except Exception as e:
+        print(f"could not save market-cap cache: {e}")
 
     ysyms = sorted({r["y"] for _, _, rows, _, yahoo in pages if yahoo for r in rows})
     ydata = fetch_yahoo(ysyms)
