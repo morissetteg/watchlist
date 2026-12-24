@@ -13,6 +13,7 @@ Usage:
     python build_pages.py --source watchlist.xlsx --out ./watchlist-pages   # local file instead
 """
 import argparse
+import re
 import copy
 import html
 import io
@@ -36,6 +37,8 @@ COLUMNS = {
     "dual": "boolean_dual_listed", "cm": "comment", "cmd": "comment_date",
 }
 CA_TV_PREFIXES = {"TSX", "TSXV", "NEO", "CSE"}     # TradingView prefixes of Canadian listings
+TV_TO_GF_PREFIX = {"TSX": "TSE", "TSXV": "CVE", "NEO": "NEO", "CSE": "CNSX", "NASDAQ": "NASDAQ",
+                   "NYSE": "NYSE", "AMEX": "NYSEARCA", "BATS": "BATS"}
 # Analyst targets from Yahoo are in USD for dual-listed companies (copied from the US listing),
 # so those are converted to CAD. Canada-only companies' targets appear to be in CAD already.
 CONVERT_CANADA_ONLY = False
@@ -67,6 +70,55 @@ HIGH_MONTHS = 36   # trailing months (including the current one) for the highest
 # Display names for tabs that shouldn't just be title-cased.
 DISPLAY_NAMES = {"etf": "ETF", "ai": "AI", "vtol": "VTOL"}
 
+NAV_CSS = """  /* Top menu: centered "Watchlists" dropdown on desktop, burger menu on mobile */
+  nav.topnav { position: relative; z-index: 20; display: flex; justify-content: center; padding: 16px 24px 0; }
+  .navbtn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.95rem;
+            padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
+            background: var(--card); color: var(--ink); }
+  .navbtn:hover, .navbtn[aria-expanded="true"] { border-color: var(--accent); }
+  .navbtn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
+                stroke-linecap: round; stroke-linejoin: round; }
+  .navbtn .chev { transition: transform 0.15s; }
+  .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .navbtn .burger { display: none; }
+  .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+              width: min(620px, calc(100vw - 48px)); padding: 6px 0; columns: 3; column-gap: 0;
+              background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
+              box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
+  .navpanel[hidden] { display: none; }
+  .navpanel a { display: block; padding: 7px 18px; color: var(--ink); text-decoration: none;
+                font-size: 0.92rem; white-space: nowrap; break-inside: avoid; }
+  .navpanel a:hover { background: #1a1a1a; }
+  .navpanel a[aria-current="page"] { font-weight: 600; background: #161616; box-shadow: inset 2px 0 0 var(--accent); }
+  @media (max-width: 700px) {
+    nav.topnav { justify-content: flex-start; }
+    .navbtn { padding: 8px 10px; }
+    .navbtn .burger { display: block; width: 20px; height: 20px; }
+    .navbtn .label, .navbtn .chev { display: none; }
+    .navpanel { left: 24px; right: 24px; transform: none; width: auto; columns: 2; }
+  }
+"""
+
+NAV_BLOCK = """<nav class="topnav">
+  <button type="button" class="navbtn" aria-expanded="false" aria-controls="navpanel" aria-label="Watchlists">
+    <svg class="burger" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+    <span class="label">Watchlists</span>
+    <svg class="chev" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>
+  </button>
+  <div class="navpanel" id="navpanel" hidden>
+__NAV__
+  </div>
+</nav>
+<script>
+  (() => {
+    const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
+    const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
+    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
+    document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
+  })();
+</script>"""
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -85,41 +137,15 @@ PAGE = r"""<!DOCTYPE html>
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
-  /* Top menu: centered "Watchlists" dropdown on desktop, burger menu on mobile */
-  nav.topnav { position: relative; z-index: 20; display: flex; justify-content: center; padding: 16px 24px 0; }
-  .navbtn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.95rem;
-            padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
-            background: var(--card); color: var(--ink); }
-  .navbtn:hover, .navbtn[aria-expanded="true"] { border-color: var(--accent); }
-  .navbtn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
-                stroke-linecap: round; stroke-linejoin: round; }
-  .navbtn .chev { transition: transform 0.15s; }
-  .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .navbtn .burger { display: none; }
-  .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-              width: min(880px, calc(100vw - 48px)); padding: 10px; display: grid; gap: 6px;
-              grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-              background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
-              box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
-  .navpanel[hidden] { display: none; }
-  .navpanel a { padding: 7px 12px; border: 1px solid var(--rule); border-radius: 6px; background: #000;
-                color: var(--ink); text-decoration: none; font-size: 0.9rem; white-space: nowrap; }
-  .navpanel a:hover { border-color: var(--accent); }
-  .navpanel a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-  @media (max-width: 700px) {
-    nav.topnav { justify-content: flex-start; }
-    .navbtn { padding: 8px 10px; }
-    .navbtn .burger { display: block; width: 20px; height: 20px; }
-    .navbtn .label, .navbtn .chev { display: none; }
-    .navpanel { left: 24px; right: 24px; transform: none; width: auto; grid-template-columns: 1fr 1fr; }
-  }
+__NAV_CSS__
   header.page { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
                 gap: 12px; padding: 24px 24px 4px; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
   .refresh { justify-self: end; text-align: right; font-size: 0.85rem; color: var(--ink); line-height: 1.5; }
   .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
                   margin-right: 6px; vertical-align: 1px; }
-  .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; }
+  .refresh { max-width: 520px; }
+  .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.45; margin-top: 3px; }
   @media (max-width: 600px) { .refresh { justify-self: center; text-align: center; } }
   .tf { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
   .tf button { font: inherit; font-size: 0.95rem; padding: 6px 16px; border: 0; cursor: pointer;
@@ -208,25 +234,7 @@ PAGE = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<nav class="topnav">
-  <button type="button" class="navbtn" aria-expanded="false" aria-controls="navpanel" aria-label="Watchlists">
-    <svg class="burger" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
-    <span class="label">Watchlists</span>
-    <svg class="chev" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>
-  </button>
-  <div class="navpanel" id="navpanel" hidden>
-__NAV__
-  </div>
-</nav>
-<script>
-  (() => {
-    const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
-    const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
-    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
-    document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
-  })();
-</script>
+__NAV_BLOCK__
 <header class="page">
   <h1>__TITLE__</h1>
   <div class="tf" role="group" aria-label="Chart resolution">
@@ -237,7 +245,6 @@ __NAV__
   <div class="refresh">__REFRESHED__</div>
 </header>
 <main class="grid" id="grid"></main>
-<footer>__FOOTER__</footer>
 __SCRIPT__</body>
 </html>
 """
@@ -533,113 +540,139 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
          font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
-  /* Top menu: centered "Watchlists" dropdown on desktop, burger menu on mobile */
-  nav.topnav { position: relative; z-index: 20; display: flex; justify-content: center; padding: 16px 24px 0; }
-  .navbtn { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 0.95rem;
-            padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer;
-            background: var(--card); color: var(--ink); }
-  .navbtn:hover, .navbtn[aria-expanded="true"] { border-color: var(--accent); }
-  .navbtn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2;
-                stroke-linecap: round; stroke-linejoin: round; }
-  .navbtn .chev { transition: transform 0.15s; }
-  .navbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .navbtn .burger { display: none; }
-  .navpanel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-              width: min(880px, calc(100vw - 48px)); padding: 10px; display: grid; gap: 6px;
-              grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-              background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
-              box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); }
-  .navpanel[hidden] { display: none; }
-  .navpanel a { padding: 7px 12px; border: 1px solid var(--rule); border-radius: 6px; background: #000;
-                color: var(--ink); text-decoration: none; font-size: 0.9rem; white-space: nowrap; }
-  .navpanel a:hover { border-color: var(--accent); }
-  .navpanel a[aria-current="page"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-  @media (max-width: 700px) {
-    nav.topnav { justify-content: flex-start; }
-    .navbtn { padding: 8px 10px; }
-    .navbtn .burger { display: block; width: 20px; height: 20px; }
-    .navbtn .label, .navbtn .chev { display: none; }
-    .navpanel { left: 24px; right: 24px; transform: none; width: auto; grid-template-columns: 1fr 1fr; }
-  }
+__NAV_CSS__
   header.page { padding: 24px 24px 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
-  .refresh { font-size: 0.85rem; }
+  .refresh { font-size: 0.85rem; text-align: right; max-width: 520px; }
+  .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.45; margin-top: 3px; }
   .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
                   margin-right: 6px; vertical-align: 1px; }
-  .note { color: var(--muted); font-size: 0.85rem; margin: 6px 24px 12px; }
+  .notes { color: var(--muted); font-size: 0.88rem; line-height: 1.5; margin: 8px 24px 14px; padding-left: 18px; max-width: 980px; }
+  .notes li + li { margin-top: 2px; }
+  .notes b { color: var(--ink); font-weight: 600; }
   .wrap { padding: 0 24px 24px; overflow-x: auto; }
   table { border-collapse: collapse; background: var(--card); border: 1px solid var(--rule);
           border-radius: 6px; font-size: 0.95rem; min-width: 640px; }
   th, td { padding: 7px 14px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
   th { color: var(--muted); font-weight: 400; text-align: right; position: sticky; top: 0; background: #141414; }
-  th:first-child, td:first-child { text-align: left; }
   td { text-align: right; font-variant-numeric: tabular-nums; }
-  td:first-child { font-weight: 600; }
-  td:nth-child(2), th:nth-child(2) { text-align: left; }
-  td:nth-child(6), th:nth-child(6), td:nth-child(9), th:nth-child(9) { border-left: 1px solid #3a3a3a; }
+  td:nth-child(-n+3), th:nth-child(-n+3) { text-align: left; }
+  td:nth-child(1) { color: var(--muted); }
+  td:nth-child(2) { font-weight: 600; }
+  td:nth-child(4), th:nth-child(4), td:nth-child(7), th:nth-child(7),
+  td:nth-child(10), th:nth-child(10), td:nth-child(12), th:nth-child(12) { border-left: 1px solid #3a3a3a; }
+  table[hidden] { display: none; }
+  .tools { padding: 0 24px 10px; }
+  .tools button { font: inherit; font-size: 0.88rem; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 6px;
+                  background: var(--card); color: var(--ink); cursor: pointer; }
+  .tools button:hover { border-color: var(--accent); }
+  .grouped .ghead td { padding: 0; text-align: left; background: #141414; border-left: none; }
+  .grouped .ghead button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%;
+                           padding: 9px 14px; cursor: pointer; font-weight: 600; color: var(--ink); }
+  .grouped .ghead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .grouped .ghead span { color: var(--muted); font-weight: 400; }
+  .grouped .ghead svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2;
+                        stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+  .grouped .grp.collapsed .ghead svg { transform: rotate(-90deg); }
+  .grouped .grp.collapsed tr:not(.ghead) { display: none; }
+  .grouped tbody tr:last-child td { border-bottom: 1px solid var(--rule); }
   tr:last-child td { border-bottom: none; }
   tbody tr:hover td { background: #161616; }
-  footer { padding: 0 24px 32px; color: var(--muted); font-size: 0.85rem; }
 </style>
 </head>
 <body>
-<nav class="topnav">
-  <button type="button" class="navbtn" aria-expanded="false" aria-controls="navpanel" aria-label="Watchlists">
-    <svg class="burger" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
-    <span class="label">Watchlists</span>
-    <svg class="chev" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>
-  </button>
-  <div class="navpanel" id="navpanel" hidden>
-__NAV__
-  </div>
-</nav>
-<script>
-  (() => {
-    const btn = document.querySelector(".navbtn"), panel = document.getElementById("navpanel");
-    const set = open => { btn.setAttribute("aria-expanded", String(open)); panel.hidden = !open; };
-    btn.addEventListener("click", e => { e.stopPropagation(); set(panel.hidden); });
-    document.addEventListener("click", e => { if (!panel.hidden && !panel.contains(e.target)) set(false); });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { set(false); btn.focus(); } });
-  })();
-</script>
-<header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__</div></header>
-<p class="note">__NOTE__</p>
+__NAV_BLOCK__
+<header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__<span class="sub">Analyst price targets and prices from Yahoo Finance.</span></div></header>
+<ul class="notes">
+__NOTE__
+</ul>
 <div class="wrap">
 <table id="ratings">
-<thead><tr><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th><th>36M High Close</th><th>Months Since High</th></tr></thead>
+<thead><tr><th>Google Finance</th><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th><th>36M High Close</th><th>Months Since High</th><th>36M High Weekly Close</th><th>Months Since Weekly High</th></tr></thead>
 <tbody>
 __ROWS__
 </tbody>
 </table>
 </div>
-<footer>Analyst price targets and prices from Yahoo Finance.</footer>
+__GROUPED__
 </body>
 </html>
 """
+
+# Metrics page, browser only: hides the flat table and shows the same rows grouped by sector,
+# collapsible. Google Sheets' IMPORTHTML doesn't run scripts, so it still reads the flat table.
+GROUPED_JS = r"""<script>
+  (() => {
+    const groups = __GROUPS__;   // [[sector, [row keys...]], ...] in sheet order
+    const flat = document.getElementById("ratings");
+    const byKey = {};
+    flat.querySelectorAll("tbody tr").forEach(tr => { byKey[tr.dataset.key] = tr; });
+    const ncol = flat.tHead.rows[0].cells.length;
+    const esc = x => String(x).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    const table = document.createElement("table");
+    table.className = "grouped";
+    table.appendChild(flat.tHead.cloneNode(true));
+    groups.forEach(([sector, keys]) => {
+      const rows = keys.map(k => byKey[k]).filter(Boolean);
+      if (!rows.length) return;
+      const tb = document.createElement("tbody");
+      tb.className = "grp collapsed";
+      const head = tb.insertRow();
+      head.className = "ghead";
+      const cell = head.insertCell();
+      cell.colSpan = ncol;
+      cell.innerHTML = `<button type="button" aria-expanded="false"><svg viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></svg>` +
+                       `${esc(sector)} <span>· ${rows.length}</span></button>`;
+      rows.forEach(r => tb.appendChild(r.cloneNode(true)));
+      table.appendChild(tb);
+    });
+    const tools = document.createElement("div");
+    tools.className = "tools";
+    tools.innerHTML = '<button type="button" id="toggleAll">Expand all</button>';
+    flat.parentNode.before(tools);
+    flat.hidden = true;
+    flat.after(table);
+    const setGroup = (tb, open) => {
+      tb.classList.toggle("collapsed", !open);
+      tb.querySelector(".ghead button").setAttribute("aria-expanded", String(open));
+    };
+    table.addEventListener("click", e => {
+      const b = e.target.closest(".ghead button");
+      if (b) setGroup(b.closest("tbody"), b.getAttribute("aria-expanded") !== "true");
+    });
+    const all = document.getElementById("toggleAll");
+    all.addEventListener("click", () => {
+      const open = all.textContent === "Expand all";
+      table.querySelectorAll("tbody.grp").forEach(tb => setGroup(tb, open));
+      all.textContent = open ? "Collapse all" : "Expand all";
+    });
+  })();
+</script>"""
 
 INDEX = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Watchlists</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;600&display=swap" rel="stylesheet">
 <style>
-  :root { color-scheme: dark; }
-  body { margin: 0; padding: 28px 24px; background: #000; color: #f2f2f2;
+  :root { color-scheme: dark; --bg: #000; --card: #0d0d0d; --ink: #f2f2f2; --muted: #8c8c8c;
+          --rule: #262626; --accent: #fff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
          font-family: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif; }
-  h1 { font-size: 1.6rem; font-weight: 600; margin: 0 0 16px; }
-  ul { list-style: none; padding: 0; display: grid; gap: 8px;
-       grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  a { display: block; padding: 10px 14px; border: 1px solid #262626; border-radius: 6px;
-      background: #0d0d0d; color: #fff; text-decoration: none; }
-  a:hover { border-color: #fff; }
-  span { color: #8c8c8c; }
+__NAV_CSS__
+  header.page { padding: 24px 24px 4px; }
+  header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
 </style></head><body>
-<h1>Watchlists</h1>
-<p style="margin:-8px 0 16px;font-size:0.85rem"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#089981;margin-right:6px;vertical-align:1px"></span>Refreshed __STAMP__</p>
-<ul>
-__LINKS__
-</ul>
+__NAV_BLOCK__
+<header class="page"><h1>Watchlists</h1></header>
 </body></html>
 """
+
+# The shared menu goes into every template.
+PAGE, RATINGS_PAGE, INDEX = (t.replace("__NAV_CSS__", NAV_CSS.rstrip("\n")).replace("__NAV_BLOCK__", NAV_BLOCK)
+                             for t in (PAGE, RATINGS_PAGE, INDEX))
 
 
 def load(source):
@@ -860,9 +893,10 @@ def fetch_usdcad():
 
 
 def fetch_highs(symbols):
-    """Return {symbol: (highest monthly close, months since it, "YYYY-MM")} over the trailing
-    HIGH_MONTHS months including the current one. Monthly closes are built from daily closes
-    (split-adjusted). Symbols without data are left out."""
+    """Return {symbol: (highest monthly close, months since it, "YYYY-MM",
+                        highest weekly close, months since it, "week ending ...")}
+    over the trailing HIGH_MONTHS months including the current month and week. Monthly and
+    weekly closes are the last daily close of each period (split-adjusted)."""
     out = {}
     if not symbols:
         return out
@@ -885,13 +919,18 @@ def fetch_highs(symbols):
             continue
         if close.empty:
             continue
-        monthly = {}
+        monthly, weekly = {}, {}
         for ts, v in close.items():
             monthly[ts.year * 12 + ts.month - 1] = float(v)   # last daily close of each month
+            d = ts.date()
+            weekly[d - timedelta(days=d.weekday())] = (float(v), d)   # last daily close of each week
         best = max((i for i in monthly if i >= first), key=lambda i: monthly[i], default=None)
         if best is None:
             continue
-        out[sym] = (_sig(monthly[best]), now_idx - best, f"{best // 12}-{best % 12 + 1:02d}")
+        wk = max(weekly, key=lambda k: weekly[k][0])
+        wv, wd = weekly[wk]
+        out[sym] = (_sig(monthly[best]), now_idx - best, f"{best // 12}-{best % 12 + 1:02d}",
+                    _sig(wv), now_idx - (wd.year * 12 + wd.month - 1), f"week ending {wd:%b} {wd.day}, {wd.year}")
     return out
 
 
@@ -1011,6 +1050,8 @@ def main():
                 ex, _, tk = tv.partition(":")
                 row["ys"] = r["ys"] or tk + TV_TO_YAHOO_SUFFIX.get(ex, "")
             if has_caps:  # stock tab: listing flag + analyst targets from Yahoo
+                gx, _, gt = tv.partition(":")
+                row["_gf"] = r["gf"] or (f"{TV_TO_GF_PREFIX[gx]}:{gt}" if gt and gx in TV_TO_GF_PREFIX else "")
                 canadian = ex_of(tv) in CA_TV_PREFIXES or r["gf"].split(":")[0] in CAD_PREFIXES
                 dual = _truthy(r.get("dual"))
                 row["flag"] = "CAUS" if dual else ("CA" if canadian else "US")
@@ -1072,10 +1113,10 @@ def main():
             items.append(f'<a href="{f}"{cur}>{html.escape(t)}</a>')
         return "\n".join(items)
 
-    def refreshed_html(fname):
+    def refreshed_html(fname, notes=""):
         line = f'<span class="dot"></span>Refreshed {stamp}'
-        sub = list_notes.get(fname)
-        return line + (f'<span class="sub">{html.escape(sub)}</span>' if sub else "")
+        subs = [x for x in (list_notes.get(fname), notes.strip()) if x]
+        return line + "".join(f'<span class="sub">{html.escape(x)}</span>' for x in subs)
 
     for fname, title, rows, has_caps, yahoo in pages:
         footer = "Charts are live from TradingView."
@@ -1100,8 +1141,7 @@ def main():
                     .replace("__VISIBLE_DAYS__", json.dumps(VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
                     .replace("__NAV__", nav(fname))
-                    .replace("__FOOTER__", footer)
-                    .replace("__REFRESHED__", refreshed_html(fname))
+                    .replace("__REFRESHED__", refreshed_html(fname, footer))
                     .replace("__HAS_CAPS__", "true" if has_caps else "false")
                     .replace("__DATA__", json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
                                                     ensure_ascii=False, separators=(",", ":"))))
@@ -1114,45 +1154,82 @@ def main():
             note = "(no market cap)"
         print(f"{fname:20} {len(rows):3} symbols  {note}")
 
-    # Metrics page: every stock, one row per ticker; blank cells where there's no data.
-    seen, ratings = set(), []
-    for _, _, rows, has_caps, _ in pages:
+    # Metrics page: every stock, one row per Google Finance symbol (so the same ticker on two
+    # exchanges stays separate); blank cells where there's no data. Rows sorted by ticker.
+    cands, tab_keys = {}, []
+    for _, title, rows, has_caps, _ in pages:
         if not has_caps:
             continue
+        keys = []
         for r in rows:
-            if r["t"] in seen:
-                continue
-            seen.add(r["t"])
+            key = r.get("_gf") or r["t"]
+            keys.append(key)
+            cands.setdefault(key, r)
+        tab_keys.append((title, keys))
+    # The same company listed in Canada and the US appears once, under its Canadian symbol.
+    # Same company = same ticker and same name (so different companies sharing a ticker stay apart).
+    def company(r):
+        words = re.sub(r"[^a-z0-9 ]", " ", r["name"].lower()).split()
+        words = [w for w in words if w not in {"inc", "corp", "corporation", "co", "company", "ltd", "limited",
+                                              "plc", "holdings", "holding", "group", "the"}]
+        return (r["t"].upper(), " ".join(words))
+    by_company = {}
+    for key, r in cands.items():
+        by_company.setdefault(company(r), []).append(key)
+    canon = {}
+    for keys in by_company.values():
+        keep = next((k for k in keys if k.split(":")[0] in CAD_PREFIXES), keys[0])
+        for k in keys:
+            canon[k] = keep
+    ratings, groups = [], []
+    for key, r in cands.items():
+        if canon[key] == key:
             a = r.get("a")
-            ratings.append((r["t"], r.get("flag"), a if a and a["s"][1][0] > 0 else None, r.get("_hi")))
-    ratings.sort(key=lambda x: x[0])
+            ratings.append((key, r["t"], r.get("flag"), a if a and a["s"][1][0] > 0 else None, r.get("_hi")))
+    for title, keys in tab_keys:
+        groups.append([title, list(dict.fromkeys(canon[k] for k in keys))])
+    merged = sum(len(v) - 1 for v in by_company.values())
+    ratings.sort(key=lambda x: (x[1], x[0]))
     num = lambda v: "" if v is None else f"{v:.2f}"
     px = lambda v: "" if v is None else (f"{v:.2f}" if v >= 1 else f"{v:.4f}")
     flags = {"CA": "🇨🇦", "US": "🇺🇸", "CAUS": "🇨🇦 🇺🇸"}
     def cells(a, hi):
         tp = "".join(f"<td>{n}</td><td>{num(med)}</td><td>{num(avg)}</td>" for n, med, avg in a["s"]) \
             if a else "<td></td>" * 6
-        return tp + (f'<td title="{hi[2]}">{px(hi[0])}</td><td>{hi[1]}</td>' if hi else "<td></td><td></td>")
-    trs = "\n".join(f'<tr><td>{html.escape(t)}</td><td>{flags.get(flag, "")}</td>{cells(a, hi)}</tr>'
-                    for t, flag, a, hi in ratings)
-    n_tp = sum(1 for x in ratings if x[2])
-    rnote = (f"{len(ratings)} stocks; {n_tp} with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days. "
-             f"2M and 4M cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days. "
-             f"Targets for dual-listed companies are converted from USD to CAD at {fx:.4f}; "
-             f"Canada-only companies are in CAD and US companies in USD. "
-             f"36M High Close is the highest month-end close over the last {HIGH_MONTHS} months including this one "
-             f"(the current month uses its latest close), in the listing's currency and adjusted for splits; "
-             f"Months Since High is 0 when that high is this month. As of {stamp}.")
+        hm = (f'<td title="{hi[2]}">{px(hi[0])}</td><td>{hi[1]}</td>'
+              f'<td title="{hi[5]}">{px(hi[3])}</td><td>{hi[4]}</td>') if hi else "<td></td>" * 4
+        return tp + hm
+    gf_cell = lambda key, t: html.escape(key) if key != t else ""
+    trs = "\n".join(f'<tr data-key="{html.escape(key)}"><td>{gf_cell(key, t)}</td><td>{html.escape(t)}</td>'
+                    f'<td>{flags.get(flag, "")}</td>{cells(a, hi)}</tr>'
+                    for key, t, flag, a, hi in ratings)
+    n_tp = sum(1 for x in ratings if x[3])
+    bullets = [
+        f"<b>{len(ratings)}</b> stocks, <b>{n_tp}</b> of them with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days.",
+        f"<b>2M</b> and <b>4M</b> cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days.",
+        f"Analyst targets for dual-listed companies are converted from USD to CAD at {fx:.4f}. "
+        "Canada-only companies are in CAD and US companies in USD.",
+        f"<b>36M High Close</b>: the highest month-end close over the last {HIGH_MONTHS} months, including this month "
+        "(which uses its latest close). <b>Months Since High</b> is 0 when that high is this month.",
+        f"<b>36M High Weekly Close</b>: the highest week-end close over the same {HIGH_MONTHS} months, including this week. "
+        "<b>Months Since Weekly High</b> counts calendar months since that week.",
+        "Prices are in each listing's currency and adjusted for splits. Hover a high to see when it happened.",
+        "Look up rows by the <b>Google Finance</b> symbol in the first column. A company listed in both "
+        "Canada and the US appears once, under its Canadian symbol.",
+    ]
+    rnote = "\n".join(f"  <li>{b}</li>" for b in bullets)
     (out / RATINGS_FILE).write_text(
         RATINGS_PAGE.replace("__NAV__", nav(RATINGS_FILE)).replace("__TITLE__", html.escape(RATINGS_TITLE))
-                    .replace("__NOTE__", html.escape(rnote)).replace("__STAMP__", stamp).replace("__ROWS__", trs), encoding="utf-8")
+                    .replace("__NOTE__", rnote).replace("__STAMP__", stamp).replace("__ROWS__", trs)
+                    .replace("__GROUPED__", GROUPED_JS.replace("__GROUPS__", json.dumps(groups, ensure_ascii=False))),
+        encoding="utf-8")
     print(f"{RATINGS_FILE:20} {len(ratings):3} stocks ({n_tp} with targets, "
-          f"{sum(1 for x in ratings if x[3])} with 36M highs)")
+          f"{sum(1 for x in ratings if x[4])} with 36M highs)")
 
     links = "\n".join(f'  <li><a href="{f}">{html.escape(t)} <span>· {len(r)}</span></a></li>'
                       for f, t, r, *_ in pages)
     links += f'\n  <li><a href="{RATINGS_FILE}">{html.escape(RATINGS_TITLE)} <span>· {len(ratings)}</span></a></li>'
-    (out / "index.html").write_text(INDEX.replace("__LINKS__", links).replace("__STAMP__", stamp), encoding="utf-8")
+    (out / "index.html").write_text(INDEX.replace("__NAV__", nav("index.html")), encoding="utf-8")
     print(f"\nWrote {len(pages)} pages + index.html to {out.resolve()}")
 
 
