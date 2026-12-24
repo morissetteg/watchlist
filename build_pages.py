@@ -151,10 +151,10 @@ __NAV_CSS__
   header.page { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
                 gap: 12px; padding: 24px 24px 4px; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
-  .refresh { justify-self: end; text-align: right; font-size: 0.85rem; color: var(--ink); line-height: 1.5; }
+  .refresh { justify-self: end; text-align: right; font-size: 1.05rem; color: var(--ink); line-height: 1.5; white-space: nowrap; }
   .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
                   margin-right: 6px; vertical-align: 1px; }
-  .pnotes { padding: 6px 24px 0; max-width: 1100px; color: var(--muted); font-size: 0.85rem; line-height: 1.5; }
+  .pnotes { padding: 6px 24px 0; color: var(--muted); font-size: 0.85rem; line-height: 1.5; }
   .pnotes span { display: block; }
   .pnotes b { color: var(--ink); font-weight: 600; }
   .refresh { max-width: 520px; }
@@ -259,7 +259,20 @@ __NAV_BLOCK__
 </header>
 <div class="pnotes">__PNOTES__</div>
 <main class="grid" id="grid"></main>
-__SCRIPT__</body>
+__SCRIPT__<script>
+  // Keep the notes under the title no wider than the first chart.
+  (() => {
+    const notes = document.querySelector(".pnotes"), card = document.querySelector(".card");
+    if (!notes || !card) return;
+    const fit = () => {
+      const right = card.getBoundingClientRect().right - notes.getBoundingClientRect().left;
+      notes.style.maxWidth = (right + parseFloat(getComputedStyle(notes).paddingRight)) + "px";
+    };
+    fit();
+    new ResizeObserver(fit).observe(card);
+  })();
+</script>
+</body>
 </html>
 """
 
@@ -557,18 +570,17 @@ RATINGS_PAGE = r"""<!DOCTYPE html>
 __NAV_CSS__
   header.page { padding: 24px 24px 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   header.page h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
-  .refresh { font-size: 0.85rem; text-align: right; max-width: 520px; }
+  .refresh { font-size: 1.05rem; text-align: right; white-space: nowrap; }
   .refresh .sub { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.45; margin-top: 3px; }
   .refresh .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #089981;
                   margin-right: 6px; vertical-align: 1px; }
-  .notes { color: var(--muted); font-size: 0.88rem; line-height: 1.5; margin: 8px 24px 14px; padding-left: 18px; max-width: 980px; }
-  .notes li + li { margin-top: 2px; }
-  .notes b { color: var(--ink); font-weight: 600; }
+  .notes { color: var(--muted); font-size: 0.88rem; line-height: 1.5; margin: 6px 24px 14px; }
   .wrap { padding: 0 24px 24px; overflow-x: auto; }
   table { border-collapse: collapse; background: var(--card); border: 1px solid var(--rule);
           border-radius: 6px; font-size: 0.95rem; min-width: 640px; }
   th, td { padding: 7px 14px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
-  th { color: var(--muted); font-weight: 400; text-align: right; position: sticky; top: 0; background: #141414; }
+  th { color: var(--muted); font-weight: 400; text-align: right; position: sticky; top: 0; background: #141414;
+       white-space: normal; vertical-align: bottom; line-height: 1.25; width: 1px; }
   td { text-align: right; font-variant-numeric: tabular-nums; }
   td:nth-child(-n+3), th:nth-child(-n+3) { text-align: left; }
   td:nth-child(1) { color: var(--muted); }
@@ -597,12 +609,10 @@ __NAV_CSS__
 <body>
 __NAV_BLOCK__
 <header class="page"><h1>__TITLE__</h1><div class="refresh"><span class="dot"></span>Refreshed __STAMP__</div></header>
-<ul class="notes">
-__NOTE__
-</ul>
+<p class="notes">__NOTE__</p>
 <div class="wrap">
 <table id="ratings">
-<thead><tr><th>Google Finance</th><th>Ticker</th><th>Exchange(s)</th><th># TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th># TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th><th>36M High Close</th><th>Months Since High</th><th>36M High Weekly Close</th><th>Months Since Weekly High</th></tr></thead>
+<thead><tr><th>Google Finance Symbol</th><th>Ticker</th><th>Exchange(s)</th><th>#&nbsp;TP 2M</th><th>MED TP 2M</th><th>AVG TP 2M</th><th>#&nbsp;TP 4M</th><th>MED TP 4M</th><th>AVG TP 4M</th><th>36M High Close</th><th>Months Since High</th><th>36M High Weekly Close</th><th>Months Since Weekly High</th></tr></thead>
 <tbody>
 __ROWS__
 </tbody>
@@ -1007,7 +1017,7 @@ def main():
     wb = load(args.source)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    asof = date.today().strftime("%b %d, %Y")
+    asof = date.today().strftime("%b %d, %Y").replace(" ", "\u00a0")   # non-breaking spaces: dates never split across lines
     pages = []
 
     fx = fetch_usdcad()
@@ -1015,7 +1025,7 @@ def main():
     fx = fx or args.usdcad
     print(f"USD/CAD: {fx:.4f} ({'live from Yahoo' if fx_live else 'fallback'})")
     list_notes = {}   # page file -> extra line under "Refreshed" (e.g. when its list was last updated)
-    big_stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
+    big_stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET").replace(" ", "\u00a0")   # non-breaking spaces: dates never split across lines
     big, big_fetched, big_fresh = fetch_bigcaps(args.cache_dir, big_stamp)
     print(f"companiesmarketcap: {'fresh' if big_fresh else ('cached from ' + str(big_fetched)) if big else 'unavailable'}")
     for ws in wb:
@@ -1118,7 +1128,7 @@ def main():
                     a["fx"] = round(fx, 4)
                 r["a"] = a
             r.pop("to_cad", None)
-    stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET")
+    stamp = datetime.now(ZoneInfo("America/Toronto")).strftime("%b %d, %Y %H:%M ET").replace(" ", "\u00a0")   # non-breaking spaces: dates never split across lines
 
     def nav(current):
         items = []
@@ -1228,21 +1238,7 @@ def main():
                     f'<td>{flags.get(flag, "")}</td>{cells(a, hi)}</tr>'
                     for key, t, flag, a, hi in ratings)
     n_tp = sum(1 for x in ratings if x[3])
-    bullets = [
-        "Analyst price targets and prices from Yahoo Finance.",
-        f"<b>{len(ratings)}</b> stocks, <b>{n_tp}</b> of them with at least one analyst price target in the last {ANALYST_WINDOWS[1]} days.",
-        f"<b>2M</b> and <b>4M</b> cover the last {ANALYST_WINDOWS[0]} and {ANALYST_WINDOWS[1]} days.",
-        f"Analyst targets for dual-listed companies are converted from USD to CAD at {fx:.4f}. "
-        "Canada-only companies are in CAD and US companies in USD.",
-        f"<b>36M High Close</b>: the highest month-end close over the last {HIGH_MONTHS} months, including this month "
-        "(which uses its latest close). <b>Months Since High</b> is 0 when that high is this month.",
-        f"<b>36M High Weekly Close</b>: the highest week-end close over the same {HIGH_MONTHS} months, including this week. "
-        "<b>Months Since Weekly High</b> counts calendar months since that week.",
-        "Prices are in each listing's currency and adjusted for splits. Hover a high to see when it happened.",
-        "Look up rows by the <b>Google Finance</b> symbol in the first column. A company listed in both "
-        "Canada and the US appears once, under its Canadian symbol.",
-    ]
-    rnote = "\n".join(f"  <li>{b}</li>" for b in bullets)
+    rnote = "Analyst price targets and prices from Yahoo Finance."
     (out / RATINGS_FILE).write_text(
         RATINGS_PAGE.replace("__NAV__", nav(RATINGS_FILE)).replace("__TITLE__", html.escape(RATINGS_TITLE))
                     .replace("__NOTE__", rnote).replace("__STAMP__", stamp).replace("__ROWS__", trs)
