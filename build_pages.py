@@ -1168,26 +1168,21 @@ def main():
             lo, hi = band
             rng = f"{usd_words(lo)} and up" if hi is None else f"{usd_words(lo)} to under {usd_words(hi)}"
             lines.append(f"<b>Threshold:</b> market cap of {html.escape(rng)}. US and Canadian companies only.")
-        lines += [html.escape(x) for x in (list_notes.get(fname), footer.strip()) if x]
+        lines += [html.escape(x) for x in [list_notes.get(fname), *footer] if x]
         return "".join(f"<span>{x}</span>" for x in lines)
 
     for fname, title, rows, has_caps, yahoo in pages:
-        footer = "Charts are live from TradingView."
+        footer = ["Charts are live from TradingView."]   # each item is shown on its own line
         if yahoo:
-            footer = (f"Prices from Yahoo Finance as of {stamp}, refreshed hourly. "
-                      "Charts by TradingView Lightweight Charts.")
+            footer = [f"Prices from Yahoo Finance as of {stamp}, refreshed hourly. "
+                      "Charts by TradingView Lightweight Charts."]
         elif any("h" in r for r in rows):
-            footer += f" Top holdings from Yahoo Finance as of {stamp}."
+            footer.append(f"Top holdings from Yahoo Finance as of {stamp}.")
         elif has_caps and fname in list_notes:
-            footer += (f" Companies and market caps (US dollars) from companiesmarketcap.com."
-                       f" Analyst price targets from Yahoo Finance"
-                       f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
-                       f" {ANALYST_WINDOWS[1]} days.")
+            footer.append("Companies and market caps (US dollars) from companiesmarketcap.com.")
         elif has_caps:
-            footer += (f" Market caps from Google Finance as of {asof}, in each listing’s currency;"
-                       f" sorted using USD/CAD {fx:.4f}. Analyst price targets from Yahoo Finance"
-                       f" as of {stamp}; 2M and 4M cover the last {ANALYST_WINDOWS[0]} and"
-                       f" {ANALYST_WINDOWS[1]} days.")
+            footer.append(f"Market caps from Google Finance as of {asof}, in each listing’s currency;"
+                          f" sorted using USD/CAD {fx:.4f}.")
         page = (PAGE.replace("__SCRIPT__", LW_SCRIPT if yahoo else TV_SCRIPT)
                     .replace("__VISIBLE_DAYS__", json.dumps(VISIBLE_DAYS))
                     .replace("__TITLE__", html.escape(title))
